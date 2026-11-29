@@ -1,0 +1,18 @@
+isaac_sim_version: 4.5.0.0
+python_major_minor: '3.10'
+headless: true
+renderer: RayTracedLighting
+physics_hz: 600
+render_hz: 30
+joint_hz: 100
+gt_hz: 200
+gpu_index: 7
+multi_gpu: false
+fast_shutdown: true
+solver_type: PGS
+gravity_world_m_s2: [0.0, 0.0, -9.81]
+warmup_s: 2
+max_render_flushes: 4
+max_wall_seconds: 900
+seed: 42
+png_compression_level: 1

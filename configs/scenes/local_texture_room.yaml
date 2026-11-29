@@ -1,0 +1,12 @@
+name: local_texture_room
+online_assets: false
+dome_intensity: 900.0
+wall_x_m: 2.0
+checker_tile_m: 0.10
+checker_y_extent_m: 3.0
+checker_z_extent_m: 2.0
+floor_size_m: [8.0, 8.0, 0.05]
+cubes:
+  - {position: [0.8, 0.3, 0.25], scale: [0.18, 0.16, 0.35], color: [0.7, 0.12, 0.08]}
+  - {position: [1.1, -0.4, 0.32], scale: [0.15, 0.24, 0.38], color: [0.08, 0.25, 0.7]}
+  - {position: [1.6, 0.0, 0.7], scale: [0.2, 0.15, 0.22], color: [0.12, 0.6, 0.2]}

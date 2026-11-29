@@ -1,0 +1,274 @@
+"""Offline validation. Missing/failed captures can never pass or be archived."""
+import csv
+import hashlib
+import json
+from pathlib import Path
+import numpy as np
+from PIL import Image
+from snake_vio.common.geometry import pose_matrix, static_specific_force
+from snake_vio.common.io import load_yaml
+from snake_vio.recording.schedule import Schedule
+
+
+def csv_rows(path):
+    with Path(path).open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        fields = reader.fieldnames
+        rows = list(reader)
+    if not fields or len(fields) != len(set(fields)) or any(None in row or None in row.values() for row in rows):
+        raise ValueError(f"Malformed CSV: {path}")
+    return fields, rows
+
+
+def matrix(row):
+    return pose_matrix([float(row[k]) for k in ("px", "py", "pz")],
+                       [float(row[k]) for k in ("qx", "qy", "qz", "qw")])
+
+
+def validate_sequence(path):
+    path = Path(path).resolve()
+    result = {"schema_version": 1, "passed": False, "errors": [], "channels": {}, "statistics": {}}
+    result["validator_source_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    errors = result["errors"]
+    def require(condition, message):
+        if not condition:
+            errors.append(message)
+    try:
+        for file in path.rglob("*"):
+            require(not file.is_symlink(), f"Symlink is not independently readable: {file.relative_to(path)}")
+        meta = load_yaml(path / "metadata.yaml")
+        config = load_yaml(path / "capture_config.yaml")
+        stereo = load_yaml(path / "calibration/stereo.yaml")
+        imu_cal = load_yaml(path / "calibration/imu.yaml")
+        result["duration_s"] = float(meta["duration_s"])
+        require(meta.get("real_simulation") is True, "Not marked as real simulation")
+        require(meta.get("capture_completed") is True, "Capture did not complete")
+        require(meta["timestamp_unit"] == "ns" and meta["quaternion_order"] == "xyzw", "Unsupported time/quaternion convention")
+        require(stereo.get("synthetic") is True and imu_cal.get("synthetic") is True and meta.get("synthetic_calibration") is True,
+                "Synthetic calibration declaration is inconsistent")
+        sim, sensor, thresholds = config["simulation"], config["sensors"], config["validation"]
+        rates = {"camera": sensor["camera_hz"], "imu": sensor["imu_hz"], "joint": sim["joint_hz"], "gt": sim["gt_hz"]}
+        require(meta["requested_hz"] == rates and meta["physics_hz"] == sim["physics_hz"], "Requested sampling metadata differs from configuration")
+        require(meta["duration_s"] == config["duration_s"], "Duration differs from actual configuration")
+        schedule = Schedule(sim["physics_hz"], rates, config["duration_s"], physics_dt_s=meta["actual_physics_dt_s"], phases=meta["sample_phase_steps"])
+        require(abs(meta["actual_simulation_duration_s"] - schedule.steps * meta["actual_physics_dt_s"]) < 1e-7,
+                "Actual duration differs from actual API timestep times integer step count")
+        result["actual_simulation_duration_s"] = meta["actual_simulation_duration_s"]
+        result["nominal_duration_error_s"] = meta["actual_simulation_duration_s"] - config["duration_s"]
+        source = json.loads((path / "provenance/source_manifest.json").read_text())
+        require(len(source["git_commit"]) == 40, "Missing actual Git commit")
+        for relative, expected_hash in source["source_sha256"].items():
+            file = path / "provenance/source" / relative
+            require(file.resolve().is_relative_to(path), "Source snapshot path escapes sequence")
+            require(hashlib.sha256(file.read_bytes()).hexdigest() == expected_hash, f"Source snapshot mismatch: {relative}")
+        names = meta["dof_names"]
+        require(len(names) == len(set(names)) and set(names) == set(config["robot"]["expected_usd_revolute_names"]), "Actual DOF mapping is inconsistent")
+        require(meta["body_paths"] and len(meta["body_paths"]) == len(set(meta["body_paths"])), "Empty/duplicate actual body mapping")
+        require(set(meta["body_paths"]).issubset(set(meta["authored_body_paths"])), "Actual bodies not contained in original authored USD")
+        channels = {}
+
+        def channel(name, relative, rate_key, expected_fields=None):
+            fields, rows = csv_rows(path / relative)
+            if expected_fields is not None:
+                require(fields == expected_fields, f"{name}: fields/order differ from declared mapping")
+            numeric_exceptions = {"filename", "body", "camera"}
+            for row in rows:
+                for key, value in row.items():
+                    if key not in numeric_exceptions:
+                        require(np.isfinite(float(value)), f"{name}: nonfinite {key}")
+            times = np.array([int(row["timestamp_ns"]) for row in rows], dtype=np.int64)
+            expected = np.array([schedule.timestamp_ns(step) for step in schedule.sample_steps(rate_key)])
+            require(len(times) == len(expected), f"{name}: expected {len(expected)} samples, got {len(times)}")
+            require(np.all(np.diff(times) > 0), f"{name}: non-monotonic/duplicate timestamp")
+            require(len(times) == len(expected) and np.all(np.abs(times-expected) <= thresholds["timestamp_tolerance_ns"]), f"{name}: off-grid/missing timestamps")
+            info = {"count": len(times), "requested_hz": rates[rate_key], "expected_count": len(expected)}
+            if len(times) > 1:
+                intervals = np.diff(times)
+                info.update(measured_hz=float((len(times)-1)*1e9/(times[-1]-times[0])),
+                            interval_min_ns=int(intervals.min()), interval_max_ns=int(intervals.max()),
+                            interval_mean_ns=float(intervals.mean()), missing_samples=max(0, len(expected)-len(times)))
+            result["channels"][name] = info
+            channels[name] = rows
+            return rows, times
+
+        pose_fields = ["timestamp_ns", "px", "py", "pz", "qx", "qy", "qz", "qw"]
+        cam_rows = []
+        for index in range(2):
+            name = f"cam{index}"
+            rows, times = channel(name, f"{name}/data.csv", "camera", ["timestamp_ns", "filename", "rendering_frame", "rendering_time_s"])
+            frame_ids = np.array([int(row["rendering_frame"]) for row in rows])
+            require(np.all(np.diff(frame_ids) > 0), f"{name}: stale render frame ID")
+            hashes, contrasts = set(), []
+            for row in rows:
+                file = path / name / row["filename"]
+                require(file.resolve().is_relative_to(path / name / "data"), f"{name}: image escapes data directory")
+                with Image.open(file) as image:
+                    require(image.format == "PNG" and image.mode == "RGB", f"{name}: expected RGB PNG")
+                    require(list(image.size) == sensor["resolution"], f"{name}: invalid resolution")
+                    pixels = np.array(image)
+                contrast = float(pixels.astype(float).std(axis=(0, 1)).mean())
+                contrasts.append(contrast)
+                require(contrast >= thresholds["min_image_std"], f"{name}: empty/insufficient spatial contrast")
+                hashes.add(hashlib.sha256(file.read_bytes()).hexdigest())
+                expected_time = meta["simulation_origin_s"] + int(row["timestamp_ns"]) / 1e9
+                require(abs(float(row["rendering_time_s"]) - expected_time) <= thresholds["sensor_time_tolerance_s"], f"{name}: cached image timestamp does not match physics time")
+            require(len(list((path / name / "data").glob("*.png"))) == len(rows), f"{name}: unindexed/missing images")
+            result["channels"][name].update(unique_pixel_hashes=len(hashes), min_spatial_contrast=min(contrasts, default=0.))
+            cam_rows.append(rows)
+        require([(r['timestamp_ns'], r['rendering_frame'], r['rendering_time_s']) for r in cam_rows[0]] ==
+                [(r['timestamp_ns'], r['rendering_frame'], r['rendering_time_s']) for r in cam_rows[1]], "Left/right frames are not synchronous")
+        imu_rows, imu_times = channel("imu", "imu0/data.csv", "imu", ["timestamp_ns", "wx", "wy", "wz", "fx", "fy", "fz"])
+        raw_rows, raw_times = channel("imu_raw", "imu0/raw.csv", "imu", ["timestamp_ns", "sensor_time_s", "wx", "wy", "wz", "ax", "ay", "az", "qx", "qy", "qz", "qw"])
+        for actual, raw in zip(imu_rows, raw_rows):
+            require(actual["timestamp_ns"] == raw["timestamp_ns"], "Raw/output IMU timestamps differ")
+            native_time = float(raw["sensor_time_s"])
+            precision_bound = abs(float(np.spacing(np.float32(native_time)))) / 2.
+            require(abs(native_time - meta["simulation_origin_s"] - int(raw["timestamp_ns"])/1e9) <= thresholds["sensor_time_tolerance_s"] + precision_bound, "Raw IMU sensor time is stale")
+            require(np.allclose([float(actual[k]) for k in ('wx','wy','wz','fx','fy','fz')],
+                                [float(raw[k]) for k in ('wx','wy','wz','ax','ay','az')], atol=1e-10, rtol=0), "IMU output violates declared identity conversion")
+            q = np.array([float(raw[k]) for k in ('qx','qy','qz','qw')])
+            require(abs(np.linalg.norm(q)-1) <= thresholds["quaternion_norm_tolerance"], "Raw IMU orientation is invalid")
+        require(imu_cal["read_gravity"] is True and imu_cal["output"] == "specific_force", "Unsupported IMU gravity convention")
+        joint_fields = ["timestamp_ns"] + [f"{n}:{suffix}" for n in names for suffix in ("position_rad", "velocity_rad_s")]
+        joints, joint_times = channel("joint", "encoder/data.csv", "joint", joint_fields)
+        desired, desired_times = channel("target", "encoder/target.csv", "joint", ["timestamp_ns"] + [f"{n}:target_rad" for n in names])
+        joint_error = []
+        for actual, target in zip(joints, desired):
+            require(actual["timestamp_ns"] == target["timestamp_ns"], "Joint target/actual timestamp mismatch")
+            joint_error.extend(abs(float(actual[f"{name}:position_rad"])-float(target[f"{name}:target_rad"])) for name in names)
+        result["statistics"]["joint_tracking_max_error_rad"] = max(joint_error, default=0.)
+        if "max_joint_tracking_error_rad" in thresholds:
+            require(max(joint_error, default=0.) <= thresholds["max_joint_tracking_error_rad"], "Motion tracking error exceeds configured tolerance")
+        pose_rows = {}
+        for key, filename in (("camera", "camera"), ("camera1", "camera1"), ("imu_pose", "imu")):
+            rows, _ = channel(key, f"groundtruth/{filename}_pose.csv", "gt", pose_fields)
+            pose_rows[key] = {row["timestamp_ns"]: row for row in rows}
+            for row in rows:
+                q = np.array([float(row[k]) for k in ("qx", "qy", "qz", "qw")])
+                require(abs(np.linalg.norm(q)-1.) <= thresholds["quaternion_norm_tolerance"], f"{key}: quaternion is not unit")
+                matrix(row)
+        _, body_rows = csv_rows(path / "groundtruth/body_poses.csv")
+        grouped = {name: [] for name in meta["body_paths"]}
+        for row in body_rows:
+            require(row["body"] in grouped, f"Unexpected body: {row['body']}")
+            matrix(row)
+            if row["body"] in grouped:
+                grouped[row["body"]].append(row)
+        expected_gt = [schedule.timestamp_ns(step) for step in schedule.sample_steps('gt')]
+        for name, rows in grouped.items():
+            require([int(row["timestamp_ns"]) for row in rows] == expected_gt, f"Incomplete/non-monotonic GT body: {name}")
+        result["channels"]["body_poses"] = {"count": len(body_rows), "body_count": len(grouped), "per_body_hz": rates["gt"]}
+        head = config["robot"]["prim_path"] + "/" + config["robot"]["head_relative"]
+        head_rows = {row["timestamp_ns"]: row for row in grouped[head]}
+        transforms = {"camera": stereo["mounts"]["T_head_cam0_optical"], "camera1": stereo["mounts"]["T_head_cam1_optical"], "imu_pose": imu_cal["T_head_imu0"]}
+        max_translation, max_angle = 0., 0.
+        def compare(T_expected, T_actual, label):
+            nonlocal max_translation, max_angle
+            relative = np.linalg.inv(T_expected) @ T_actual
+            translation = float(np.linalg.norm(relative[:3, 3]))
+            angle = float(np.arccos(np.clip((np.trace(relative[:3, :3])-1)/2, -1, 1)))
+            max_translation, max_angle = max(max_translation, translation), max(max_angle, angle)
+            require(translation <= thresholds["extrinsic_tolerance_m"] and angle <= thresholds["extrinsic_rotation_tolerance_rad"], f"{label}: pose/extrinsic composition mismatch")
+        for key, rows in pose_rows.items():
+            for timestamp, row in rows.items():
+                compare(matrix(head_rows[timestamp]) @ transforms[key], matrix(row), key)
+        _, image_rows = csv_rows(path / "groundtruth/image_poses.csv")
+        image_group = {name: [] for name in ("cam0", "cam1")}
+        for row in image_rows:
+            require(row["camera"] in image_group, "Unknown camera in image GT")
+            matrix(row)
+            image_group[row["camera"]].append(row)
+        for i, name in enumerate(("cam0", "cam1")):
+            require([(r['timestamp_ns'], r['rendering_frame']) for r in image_group[name]] ==
+                    [(r['timestamp_ns'], r['rendering_frame']) for r in cam_rows[i]], f"{name}: image GT is incomplete/misaligned")
+            for row in image_group[name]:
+                if row["timestamp_ns"] in pose_rows["camera" if i == 0 else "camera1"]:
+                    compare(matrix(pose_rows["camera" if i == 0 else "camera1"][row["timestamp_ns"]]), matrix(row), "Image/periodic GT")
+        for left, right in zip(image_group["cam0"], image_group["cam1"]):
+            compare(matrix(left) @ stereo["T_cam0_cam1"], matrix(right), "Image stereo baseline")
+        result["channels"]["image_poses"] = {"count": len(image_rows)}
+        require(abs(stereo["baseline_m"] - sensor["baseline_m"]) <= thresholds["extrinsic_tolerance_m"], "Actual baseline differs from configuration")
+        require(np.allclose(np.asarray(stereo["T_cam0_cam1"])[:3, 3], [sensor["baseline_m"], 0, 0], atol=1e-5), "Stereo optical baseline sign/axis incorrect")
+        for k in ("K_cam0", "K_cam1"):
+            K = np.asarray(stereo[k], dtype=float)
+            require(K.shape == (3, 3) and np.isfinite(K).all() and K[0, 0] > 0 and K[1, 1] > 0, "Invalid intrinsic matrix")
+        result["statistics"].update(extrinsic_max_translation_error_m=max_translation, extrinsic_max_rotation_error_rad=max_angle)
+        if "max_gyro_fd_rmse_rad_s" in thresholds:
+            from scipy.spatial.transform import Rotation
+            orientations = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in channels['imu_pose']])
+            pose_times = np.array([int(row['timestamp_ns']) for row in channels['imu_pose']]) / 1e9
+            raw_orientations = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in raw_rows])
+            rotation = Rotation.from_quat(orientations)
+            gyro = np.array([[float(row[k]) for k in ('wx','wy','wz')] for row in imu_rows])
+            finite_difference = (rotation[:-1].inv()*rotation[1:]).as_rotvec()/np.diff(pose_times)[:,None]
+            residual = finite_difference-(gyro[:-1]+gyro[1:])/2
+            rmse = float(np.sqrt(np.mean(residual**2)))
+            orientation_error = float((rotation.inv()*Rotation.from_quat(raw_orientations)).magnitude().max())
+            result['statistics'].update(gyro_fd_rmse_rad_s=rmse, raw_imu_orientation_max_error_rad=orientation_error)
+            require(rmse <= thresholds['max_gyro_fd_rmse_rad_s'], 'Dynamic gyro differs from actual IMU pose finite differences')
+            require(orientation_error <= thresholds['extrinsic_rotation_tolerance_rad'], 'Raw IMU orientation/source-time GT mismatch')
+        if config["motion"]["mode"] == "position_drive":
+            omega = np.array([[float(row[k]) for k in ("wx", "wy", "wz")] for row in imu_rows])
+            force_errors = []
+            for row in imu_rows:
+                gt = pose_rows["imu_pose"][row["timestamp_ns"]]
+                expected = static_specific_force([float(gt[k]) for k in ("qx", "qy", "qz", "qw")], sim["gravity_world_m_s2"])
+                force_errors.append(np.linalg.norm(np.array([float(row[k]) for k in ("fx", "fy", "fz")]) - expected))
+            max_gyro = float(np.linalg.norm(omega, axis=1).max())
+            max_force = float(max(force_errors))
+            result["statistics"].update(max_static_gyro_rad_s=max_gyro, max_static_specific_force_error_m_s2=max_force)
+            require(max_gyro <= thresholds["max_static_gyro_rad_s"], "Static angular velocity exceeds configured tolerance")
+            require(max_force <= thresholds["max_static_specific_force_error_m_s2"], "Static force does not match installed gravity projection")
+            require(max(joint_error, default=0.) <= thresholds["max_joint_hold_error_rad"], "Actual joint hold error exceeds configured tolerance")
+            for name, rows in list(pose_rows.items()) + [(name, {r['timestamp_ns']: r for r in rows}) for name, rows in grouped.items()]:
+                values = list(rows.values())
+                positions = np.array([[float(row[k]) for k in ('px','py','pz')] for row in values])
+                quats = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in values])
+                drift = float(np.linalg.norm(positions-positions[0], axis=1).max())
+                rotation = float((2*np.arccos(np.clip(np.abs(quats @ quats[0]), 0, 1))).max())
+                result["statistics"][name + "_static_drift"] = {"translation_m": drift, "rotation_rad": rotation}
+                require(drift <= thresholds["max_static_translation_drift_m"] and rotation <= thresholds["max_static_rotation_drift_rad"], f"{name}: static GT drift exceeds configured tolerance")
+        # Read every regular file to catch incomplete/unreadable artifacts without Kit.
+        for file in path.rglob("*"):
+            if file.is_file():
+                with file.open("rb") as stream:
+                    for _ in iter(lambda: stream.read(1024 * 1024), b""):
+                        pass
+    except Exception as exc:
+        errors.append(f"{type(exc).__name__}: {exc}")
+    result["passed"] = not errors
+    return result
+
+
+def validate_dataset(path):
+    path = Path(path).resolve()
+    result = {"passed": False, "errors": [], "sequences": {}}
+    try:
+        manifest = load_yaml(path / "dataset_manifest.yaml")
+        if manifest.get("frozen") is not True or manifest.get("real_simulation") is not True:
+            result["errors"].append("Dataset is not a frozen real capture")
+        for relative, expected in manifest["sha256"].items():
+            file = path / relative
+            if file.is_symlink() or not file.resolve().is_relative_to(path) or not file.is_file():
+                result["errors"].append(f"Missing/escaping manifest file: {relative}")
+                continue
+            digest = hashlib.sha256()
+            with file.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024*1024), b''):
+                    digest.update(chunk)
+            if digest.hexdigest() != expected:
+                result["errors"].append(f"SHA-256 mismatch: {relative}")
+        actual_files = {str(file.relative_to(path)) for file in path.rglob('*') if file.is_file() and file.name != 'dataset_manifest.yaml'}
+        if actual_files != set(manifest['sha256']):
+            result['errors'].append('Dataset file list differs from manifest')
+        for sequence in manifest["sequences"]:
+            if not isinstance(sequence, str) or '/' in sequence or sequence in ('.','..'):
+                raise ValueError('Invalid sequence ID')
+            check = validate_sequence(path / 'sequences' / sequence)
+            result["sequences"][sequence] = check
+            if not check['passed']:
+                result['errors'].append(f'Sequence {sequence} failed validation')
+    except Exception as exc:
+        result["errors"].append(f'{type(exc).__name__}: {exc}')
+    result['passed'] = not result['errors']
+    return result

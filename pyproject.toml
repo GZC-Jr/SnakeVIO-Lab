@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "snake-vio"
 version = "0.0.0"
 description = "Snake robot simulation data generation and Stereo VIO evaluation tools"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24,<2", "scipy>=1.10,<2", "PyYAML>=6,<7", "Pillow>=10,<12"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

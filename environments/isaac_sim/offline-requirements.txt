@@ -1,0 +1,2 @@
+# Static USD inspection only. Never prepend this target to an Isaac Sim process.
+usd-core==24.11

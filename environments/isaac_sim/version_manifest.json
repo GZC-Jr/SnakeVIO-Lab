@@ -1,0 +1,20 @@
+{
+  "isaac_sim": "4.5.0.0",
+  "omniverse_kit": "106.5.0.162521",
+  "python_required": "3.10.*",
+  "python_observed": "3.10.12",
+  "wheel_linux_tag": "manylinux_2_34_x86_64",
+  "host_os_observed": "Ubuntu 22.04.5 LTS",
+  "host_glibc_observed": "2.35",
+  "host_driver_observed": "570.172.08",
+  "render_gpu_observed": "NVIDIA H20, Kit GPU table active index 7",
+  "official_gpu_support": false,
+  "observed_rendering": "640x480 RGB PNG; rendered red-cube projection verified; default fast shutdown exit 0",
+  "offline_usd_reader": "24.11, isolated target; not loaded in Isaac Sim",
+  "sources": [
+    "https://pypi.org/pypi/isaacsim/4.5.0.0/json",
+    "https://pypi.nvidia.com/isaacsim/",
+    "https://forums.developer.nvidia.com/t/nvidia-driver-version/333259/2",
+    "https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html"
+  ]
+}

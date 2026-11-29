@@ -1,0 +1,47 @@
+[package]
+title = "SnakeVIO Standalone"
+description = "Isaac Sim 4.5 local scene, cameras and physics sensors"
+version = "4.5.0"
+
+[dependencies]
+"isaacsim.simulation_app" = {}
+"isaacsim.core.api" = {}
+"isaacsim.core.nodes" = {}
+"isaacsim.core.utils" = {}
+"isaacsim.sensors.camera" = {}
+"isaacsim.sensors.physics" = {}
+"omni.kit.loop-isaac" = {}
+"omni.kit.usd.layers" = {}
+"omni.hydra.rtx" = {}
+"omni.physx.stageupdate" = {}
+"omni.physx.tensors" = {}
+"omni.replicator.core" = {}
+"omni.syntheticdata" = {}
+
+[settings]
+app.name = "SnakeVIO"
+app.version = "4.5.0"
+app.vulkan = true
+app.content.emptyStageOnStart = true
+app.settings.persistent = false
+app.settings.fabricDefaultStageFrameHistoryCount = 3
+app.asyncRendering = false
+app.asyncRenderingLowLatency = false
+app.gatherRenderResults = true
+app.file.ignoreUnsavedOnExit = true
+app.renderer.skipWhileMinimized = false
+app.renderer.sleepMsOnFocus = 0
+app.renderer.sleepMsOutOfFocus = 0
+renderer.enabled = "rtx"
+renderer.active = "rtx"
+renderer.asyncInit = false
+renderer.gpuEnumeration.glInterop.enabled = false
+rtx-transient.dlssg.enabled = false
+omni.replicator.asyncRendering = false
+physics.autoPopupSimulationOutputWindow = false
+structuredLog.enable = false
+telemetry.enableAnonymousAppName = false
+telemetry.enableAnonymousData = false
+persistent.app.stage.upAxis = "Z"
+persistent.simulation.defaultMetersPerUnit = 1.0
+persistent.omni.replicator.captureOnPlay = true

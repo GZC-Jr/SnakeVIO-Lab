@@ -1,0 +1,68 @@
+"""Revalidate and freeze independent dataset copies; preserve failed raw rollouts."""
+from datetime import datetime, timezone
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import uuid
+from snake_vio.common.io import WORKSPACE, inside, load_yaml, write_json, write_yaml
+from snake_vio.datasets.validation import validate_sequence
+import numpy as np
+
+
+def calibration_equal(left, right):
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(calibration_equal(left[key], right[key]) for key in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(calibration_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, (float, int)) and isinstance(right, (float, int)):
+        return bool(np.isclose(left, right, atol=1e-7, rtol=0))
+    return left == right
+
+
+def export_dataset(source, repeat, dataset_id, task_root):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", dataset_id):
+        raise ValueError("Dataset ID must contain only letters, digits, underscore and hyphen")
+    source = inside(source, WORKSPACE / "outputs/rollouts")
+    repeat = inside(repeat, WORKSPACE / "outputs/rollouts")
+    if source == repeat:
+        raise ValueError("Independent repeated capture is required")
+    formal_check, repeat_check = validate_sequence(source), validate_sequence(repeat)
+    if not formal_check["passed"] or formal_check.get("duration_s", 0) < 60:
+        raise ValueError(f"Formal >=60s capture must validate: {formal_check['errors'][:5]}")
+    if not repeat_check["passed"] or repeat_check.get("duration_s", 0) < 10:
+        raise ValueError(f"Independent >=10s repeat must validate: {repeat_check['errors'][:5]}")
+    for name in ("stereo.yaml", "imu.yaml"):
+        if not calibration_equal(load_yaml(source / "calibration" / name), load_yaml(repeat / "calibration" / name)):
+            raise ValueError("Repeated capture calibration differs")
+    for name in ("usd_sha256", "urdf_sha256", "versions", "dof_names", "body_paths", "seed"):
+        if load_yaml(source / "metadata.yaml")[name] != load_yaml(repeat / "metadata.yaml")[name]:
+            raise ValueError(f"Repeated capture provenance differs: {name}")
+    destination = inside(WORKSPACE / "data/datasets" / dataset_id)
+    if destination.exists():
+        raise FileExistsError(destination)
+    staging = inside(Path(task_root) / f"export_{dataset_id}_{uuid.uuid4().hex[:8]}", WORKSPACE / "scratch")
+    staging.mkdir(parents=True, exist_ok=False)
+    sequence = staging / "sequences/S01"
+    sequence.parent.mkdir()
+    shutil.copytree(source, sequence)
+    staged_check = validate_sequence(sequence)
+    if not staged_check["passed"]:
+        write_json(staging / "failed_validation.json", staged_check)
+        raise ValueError("Staged dataset failed independent validation")
+    write_json(sequence / "validation.json", staged_check)
+    write_json(staging / "repeat_validation.json", repeat_check)
+    hashes = {}
+    for file in sorted(staging.rglob("*")):
+        if file.is_file():
+            digest = hashlib.sha256()
+            with file.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            hashes[str(file.relative_to(staging))] = digest.hexdigest()
+    write_yaml(staging / "dataset_manifest.yaml", {"schema_version": 1, "dataset_id": dataset_id,
+               "frozen": True, "created_utc": datetime.now(timezone.utc).isoformat(),
+               "sequences": ["S01"], "source_rollout_id": source.name, "repeat_rollout_id": repeat.name,
+               "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})
+    staging.rename(destination)
+    return destination

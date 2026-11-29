@@ -1,0 +1,23 @@
+asset: assets/robots/snake_robot/urdf/snake_robot/snake_robot.usd
+source_urdf: assets/robots/snake_robot/urdf/snake_robot.urdf
+source_of_simulation_structure: existing_usd
+prim_path: /World/Snake
+articulation_root_relative: base_link
+head_relative: head_1_2
+base_relative: base_link
+world_translation_m: [0.0, 0.0, 0.35]
+base_constraint: fixed_joint_to_world
+expected_usd_revolute_names: [joint_1_1, joint_1_2, joint_4, joint_5, joint_9, joint_10, joint_14, joint_15, joint_19, joint_20, joint_24, joint_25, joint_29, joint_30, joint_34]
+mass_override:
+  base_link:
+    mass_kg: 0.001
+    diagonal_inertia_kg_m2: [0.000001, 0.000001, 0.000001]
+    reason: synthetic numerical repair of original 4.1888e-9 kg base; fixed to world; not measured hardware
+drive:
+  stiffness: 10000.0
+  damping: 100.0
+  max_force_nm: 10.0
+solver:
+  position_iterations: 64
+  velocity_iterations: 16
+hardware_independent_actuator_count: null

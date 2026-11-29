@@ -1,0 +1,41 @@
+"""Capture exact dirty sources and external document snapshots before running."""
+from datetime import datetime, timezone
+import hashlib
+import importlib.metadata
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+from snake_vio.common.io import CODE, WORKSPACE, write_json
+
+
+def snapshot(output):
+    output = Path(output)
+    target = output / "provenance"
+    target.mkdir(exist_ok=False)
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(CODE), *args])
+    (target / "git_status.txt").write_bytes(git("status", "--porcelain=v1"))
+    (target / "tracked_changes.patch").write_bytes(git("diff", "HEAD", "--binary"))
+    manifest = {}
+    for directory in ("src", "scripts", "configs", "environments", "tests"):
+        for path in (CODE / directory).rglob("*"):
+            if path.is_file() and path.suffix in (".py", ".yaml", ".json", ".txt", ".sh", ".toml", ".kit", ".md"):
+                relative = path.relative_to(CODE)
+                dest = target / "source" / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
+                manifest[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for relative in ("pyproject.toml", "AGENTS.md", "README.md"):
+        shutil.copyfile(CODE / relative, target / relative)
+    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "AGENTS.md"):
+        path = WORKSPACE / relative
+        if path.is_file():
+            dest = target / "workspace_docs" / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, dest)
+    info = {"git_commit": git("rev-parse", "HEAD").decode().strip(), "source_sha256": manifest,
+            "wall_started_utc": datetime.now(timezone.utc).isoformat(),
+            "python": platform.python_version(), "platform": platform.platform()}
+    write_json(target / "source_manifest.json", info)
+    return info

@@ -1,0 +1,8 @@
+name: small_joint_validation
+mode: sinusoid
+joint: joint_1_2
+amplitude_rad: 0.035
+frequency_hz: 0.5
+offset_rad: 0.0
+base_constraint: fixed_joint_to_world
+claim: articulation verification only; not snake locomotion
