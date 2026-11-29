@@ -1,0 +1,15 @@
+# 本文件以 code/ 为仓库根；同级 docs/data/outputs/scratch 不属于仓库。
+# 忽略规则不授权随意创建目录；临时产物仍应定向到 workspace/scratch/。
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+.venv/
+venv/
+.DS_Store

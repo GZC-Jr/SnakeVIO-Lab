@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snake-vio"
+version = "0.0.0"
+description = "Snake robot simulation data generation and Stereo VIO evaluation tools"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["snake_vio*"]
