@@ -27,6 +27,9 @@ def run(output):
     from isaaclab.utils import configclass
     from isaaclab_newton.physics import NewtonCfg, MJWarpSolverCfg
     from isaaclab_newton.renderers import NewtonWarpRendererCfg
+    from snake_vio.common.io import CODE, load_yaml
+
+    requested_baseline = float(load_yaml(CODE/'configs/sensors/synthetic_newton.yaml')['baseline_m'])
 
     def camera_config(eye, x):
         return CameraCfg(
@@ -59,8 +62,8 @@ def run(output):
                                     visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.1, 0.85, 0.2))),
             init_state=RigidObjectCfg.InitialStateCfg(pos=(0.55, 0.25, 1.9)),
         )
-        left = camera_config('Left', -0.06)
-        right = camera_config('Right', 0.06)
+        left = camera_config('Left', -requested_baseline/2)
+        right = camera_config('Right', requested_baseline/2)
 
     parser = argparse.ArgumentParser()
     add_launcher_args(parser)
@@ -106,6 +109,9 @@ def run(output):
         wp.synchronize()
         final_positions = manager.get_state_0().body_q.numpy()[:, :3].copy()
         final_rgb, final_depths = capture('final')
+        camera_positions = [camera.data.pos_w.torch.cpu().numpy()[0] for camera in cameras]
+        actual_baseline = float(np.linalg.norm(camera_positions[1]-camera_positions[0]))
+        assert abs(actual_baseline-requested_baseline) <= 1.e-6
         assert np.isfinite(final_positions).all()
         assert np.all(initial_positions[:, 2] - final_positions[:, 2] > 1)
         assert np.all((final_positions[:, 2] > 0.18) & (final_positions[:, 2] < 0.32))
@@ -122,7 +128,9 @@ def run(output):
                   'device': torch.cuda.get_device_name(0), 'physical_gpu': os.environ['CUDA_VISIBLE_DEVICES'],
                   'physics_manager': manager.__name__, 'solver': type(solver).__name__, 'solver_device': str(solver.mjw_data.qpos.device),
                   'renderer': type(cameras[0]._renderer).__name__, 'ticks': 480, 'dt_s': 1/240,
-                  'camera_count': 2, 'width': 320, 'height': 240, 'baseline_m': 0.12,
+                  'camera_count': 2, 'width': 320, 'height': 240, 'baseline_m': actual_baseline,
+                  'requested_baseline_m': requested_baseline,
+                  'camera_positions_world_m': [value.tolist() for value in camera_positions],
                   'initial_body_xyz': initial_positions.tolist(), 'final_body_xyz': final_positions.tolist(),
                   'initial_depth': initial_depths, 'final_depth': final_depths,
                   'temporal_rgb_mean_abs_difference': temporal_difference, 'stereo_rgb_mean_abs_difference': stereo_difference,

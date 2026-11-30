@@ -79,3 +79,21 @@ def verify_runtime(manager, cameras):
     return {'physics_manager': manager.__name__, 'solver': type(solver).__name__, 'use_mujoco_cpu': False,
             'solver_device': str(solver.mjw_data.qpos.device), 'renderer': 'NewtonWarpRenderer',
             'loaded_kit_modules': modules, 'loaded_optix_rtcore_libraries': libraries}
+
+
+def main(argv=None):
+    """Internal GPU environment worker used by the capture supervisor."""
+    import argparse
+    from snake_vio.common.io import inside
+    from snake_vio.simulation.newton_smoke import run
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--output',type=Path,required=True)
+    args=parser.parse_args(argv)
+    output=inside(args.output)
+    environment(output)
+    result=run(output)
+    write_json(output/'status.json',{'state':'environment_passed','result':result['status']})
+
+
+if __name__=='__main__':
+    main()

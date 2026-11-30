@@ -8,13 +8,13 @@ import platform
 import sys
 import yaml
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('dataset', type=Path)
     parser.add_argument('--report', type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     dataset = args.dataset.resolve()
-    code = Path(__file__).resolve().parents[1]
+    code = Path(__file__).resolve().parents[3]
     workspace = code.parent
     manifest = yaml.safe_load((dataset/'dataset_manifest.yaml').read_text())
     archive = dataset/'sequences'/manifest['sequences'][0]/'provenance/source/src'
@@ -26,10 +26,13 @@ if __name__ == '__main__':
     # Remove the caller checkout and temporary environment from the import path.
     sys.path[:] = [entry for entry in sys.path if not any(
         Path(entry or '.').resolve().is_relative_to(root) for root in (code, workspace/'scratch'))]
+    for name in list(sys.modules):
+        if name == "snake_vio" or name.startswith("snake_vio."):
+            del sys.modules[name]
     sys.path.insert(0,str(archive))
     from snake_vio.datasets.validation import validate_dataset
     result = validate_dataset(dataset)
-    forbidden = [name for name in sys.modules if name.split('.')[0] in ('isaaclab','isaaclab_newton','isaacsim','newton','warp','torch','carb','ovrtx')]
+    forbidden = [name for name in sys.modules if name.split('.')[0] in ('isaaclab','isaaclab_newton','isaacsim','newton','warp','torch','carb','ovrtx','omni','kit')]
     package_sources = {name:str(Path(module.__file__).resolve()) for name,module in sys.modules.items()
         if name.startswith('snake_vio') and getattr(module,'__file__',None)}
     all_archived = all(Path(file).is_relative_to(archive) for file in package_sources.values())
@@ -48,3 +51,7 @@ if __name__ == '__main__':
     print(json.dumps({'passed':evidence['passed'],'sdk_modules_loaded':forbidden,
         'all_project_modules_from_frozen_archive':all_archived,'report':str(report)}))
     sys.exit(0 if evidence['passed'] else 1)
+
+
+if __name__ == "__main__":
+    main()

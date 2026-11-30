@@ -4,6 +4,8 @@ Snake robot simulation, synchronized stereo–IMU datasets, and Stereo VIO tooli
 
 本目录是项目的 Git 仓库根目录，管理蛇形机器人仿真、数据集工具、Stereo VIO 适配与评价的代码、正式配置和环境定义。
 
+当前默认双目间距为 **50 mm**（头部 Y=±25 mm），Newton 和 Isaac Sim 4.5 的现用传感器配置已同步。历史冻结数据保留原 100 mm 标定；下文历史验收结论不等于新 50 mm 配方已完成正式冻结。常用入口见 [scripts/README.md](scripts/README.md)。
+
 ## 仓库内容
 
 | 目录 | 职责 |
@@ -35,8 +37,8 @@ Snake robot simulation, synchronized stereo–IMU datasets, and Stereo VIO tooli
 ```bash
 cd /media/data1/users/svio_user/workspace/code
 source environments/isaac_sim/runtime.sh
-python3 -B scripts/run_first_batch.py --accept-eula --gpu 7 --dataset-id s01_new_run
-bash environments/isaac_sim/run.sh scripts/validate_dataset.py \
+python3 -B scripts/run_capture.py --backend isaacsim45 --mode render-smoke --accept-eula --gpu 7
+bash environments/isaac_sim/run.sh -m snake_vio.datasets.validation dataset \
   /media/data1/users/svio_user/workspace/data/datasets/s01_static_20261129_v1
 ```
 
@@ -44,11 +46,11 @@ bash environments/isaac_sim/run.sh scripts/validate_dataset.py \
 
 VIO 基线、网络训练和高精度动力学辨识尚未开展。提交和推送按用户明确授权执行；开始修改前阅读 `AGENTS.md`。
 
-小幅运动已验证关节跟踪与传感器刚性连接，但 TGS/PGS 两条诊断序列均发现原生陀螺仪与实际姿态差分不一致，未验收为动态 VIO 数据集。`S01_joint_check` 与 `S01_joint_check_pgs` 的校验会显式报告该问题；已验收的静止数据不受影响。
+小幅运动已验证关节跟踪与传感器刚性连接，但 TGS/PGS 两条诊断序列均发现原生陀螺仪与实际姿态差分不一致，未验收为动态 VIO 数据集。`S01_joint_check` 的校验会显式报告该问题；PGS 参数对照已移出当前配置目录并保留归档；已验收的静止数据不受影响。
 
 ## Kitless Isaac Lab 3.0 / Newton 后端
 
-独立入口 `scripts/run_newton_capture.py` 已实际通过 InteractiveScene + Newton MJWarp GPU 物理 + NewtonWarpRenderer，无 GUI。发布版本固定 v3.0.0，使用 Python 3.12.12 / PyTorch 2.11.0+cu128，配置为 physics=newton_mjwarp、renderer=newton_renderer、visualizer=none。环境定义与精确锁文件为 `environments/isaac_sim/*newton*`，与既有 4.5 入口分别启动。
+独立入口 `scripts/run_capture.py` 已实际通过 InteractiveScene + Newton MJWarp GPU 物理 + NewtonWarpRenderer，无 GUI。发布版本固定 v3.0.0，使用 Python 3.12.12 / PyTorch 2.11.0+cu128，配置为 physics=newton_mjwarp、renderer=newton_renderer、visualizer=none。环境定义与精确锁文件为 `environments/isaac_sim/*newton*`，与既有 4.5 入口分别启动。
 
 正式运行环境为既有 Python venv，安装根目录是完整工作区的 `data/environments/snakevio-isaaclab3-newton-v1/`；由原 scratch 安装连同基础 Python 和 IsaacLab 源码迁移，不重装或升级依赖。设置本次 `SNAKE_NEWTON_TASK_ROOT` 与 GPU 后，使用 `source environments/isaac_sim/activate_newton.sh` 激活，缓存仍写入独立 scratch。
 
@@ -57,3 +59,13 @@ VIO 基线、网络训练和高精度动力学辨识尚未开展。提交和推�
 已修复 implicitfast 连续加速度与离散积分加速度的导出错配：原生 SensorIMU 配合版本锁定的积分加速度导出层，两条独立 5 秒小幅运动的加速度/位置差分 RMS 为 0.000199 和 0.001198 m/s²，均通过原 0.01 门限；gyro 通过原 0.002 rad/s 门限，10 秒静止回归及 14 项测试通过。旧失败数据完整保留，详见 [根因、真实采集与验收报告](../docs/reports/newton_dynamic_imu_acceleration_20261129.md)。当前证据限于固定基座、头部小幅单轴运动；真实独立硬件驱动数、高精度动力学和 VIO 算法仍未验证。
 
 安装/环境复用、10/60 秒采集、校验、导出和独立读取命令见完整工作区 `docs/setup/isaaclab3_newton_s01.md`，准确路径、计数、误差与失败证据见 `docs/reports/isaaclab3_newton_phase1_20261129.md`。采集数据、运行环境和完整报告保留在仓库外的工作区目录。
+
+## S03 原躯干 Pitch/Yaw 空间行波
+
+已实际完成同合同 10 秒冒烟、60 秒正式和独立重启 10 秒，严格验收、数据冻结、无 SDK 独立读取及 S01/S02 回归均通过；38 项测试通过，无跳过。真实原关节行波为 7 Pitch / 6 Yaw，0.04 / 0.08 rad、0.25 Hz，逐有效组内位置 pi/3 rad/segment；由实际拓扑和轴方向核验，并以实际 encoder / body GT 验收。载体提供明确 synthetic 的平均平移和头部 Pitch，原 joint_1_2 提供头部 Yaw；未验证地面自主行进、硬件步态或 VIO/ATE/RPE。
+
+入口仍为 scripts/run_capture.py，主配置为 configs/sequences/S03_newton_{smoke,formal,repeat}.yaml；独立短诊断明确为 integration。完整命令和结果见工作区 docs/setup/isaaclab3_newton_s03.md、docs/reports/isaaclab3_newton_s03_20261130.md。新冻结包 s03_articulated_synthetic_newton_20261130T094748Z_v1 含真实 sequences/S03、完整重复证据和 4759 个 payload 校验和。正式 venv、SDK 和全部旧数据保持；代码变更未自动提交或推送。
+
+## 入口精简
+
+scripts 仅保留 run_capture.py（真实采集）和 export_dataset.py（冻结数据集）。Newton/Isaac Sim 采集合并为一个监督入口，内部 worker 回到所属模块；校验、独立读取、重复比较和诊断通过 python -m 调用。用法见 scripts/README.md。旧数据和既有环境保持，不保留旧文件名包装脚本。

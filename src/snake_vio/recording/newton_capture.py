@@ -13,7 +13,7 @@ from snake_vio.common.geometry import pose_matrix
 from snake_vio.common.io import write_json, write_yaml
 from snake_vio.recording.schedule import Schedule
 from snake_vio.recording.writer import Recorder
-from snake_vio.motion.targets import targets
+from snake_vio.motion.targets import targets, target_state
 
 
 def capture(config, output):
@@ -67,6 +67,13 @@ def capture(config, output):
         elif export_mode != 'native_unmodified':
             raise ValueError(f'Unknown Newton acceleration export mode: {export_mode}')
         info = actual_model(scene, manager, config)
+        write_json(output/'newton_model.json',info)
+        wave_audit = None
+        if config['sequence_id'] == 'S03':
+            from snake_vio.motion.topology import audit_wave_topology, check_wave_mapping
+            wave_audit = audit_wave_topology(info, config['robot'])
+            check_wave_mapping(config['motion'], wave_audit)
+            write_json(output/'wave_topology.json', wave_audit)
         rig = NewtonRig(scene, manager, info)
         native_imu_source=Path(inspect.getsourcefile(type(rig.native_imu))).resolve()
         archived_native_imu='provenance/environment/native_imu_source.py'
@@ -90,6 +97,8 @@ def capture(config, output):
         limits = dict(zip(names, info['actual_public_dof_limits']))
         held = targets({'mode': 'position_drive', 'target_rad': 0.}, names, 0, limits)
         robot.set_joint_position_target(torch.as_tensor(held[None], dtype=torch.float32, device='cuda:0'))
+        if wave_audit:
+            robot.set_joint_velocity_target(torch.zeros((1,len(names)),dtype=torch.float32,device='cuda:0'))
         warmup = round(simulation['warmup_s'] * simulation['physics_hz'])
         for _ in range(warmup):
             scene.write_data_to_sim()
@@ -164,6 +173,8 @@ def capture(config, output):
         write_yaml(output / 'capture_config.yaml', config)
         meta = {'schema_version': 2, 'backend': 'isaaclab3_newton', 'real_simulation': True, 'synthetic_calibration': True,
             'sequence_id': config['sequence_id'], 'duration_s': config['duration_s'], 'physics_hz': schedule.hz,
+            'capture_stage':config.get('capture_stage'), 'wave_topology':wave_audit,
+            'capture_process_pid':os.getpid(),
             'simulation_origin_s': origin_s, 'simulation_origin_physics_step': origin_step,
             'solver_clock_origin_s': solver_origin, 'solver_clock_dtype': solver_dtype,
             'actual_physics_dt_s': actual_dt, 'configured_physics_dt_s': configured_dt,
@@ -209,6 +220,10 @@ def capture(config, output):
         writer.add('trace', 'sampling/camera_trace.csv', ['timestamp_ns','camera','physics_step','sdk_frame','render_call_id','solver_time_s'])
         state_fields = ['timestamp_ns','physics_step'] + [f'{kind}_{axis}' for kind in ('v_com_w','omega_w','a_com_w','alpha_w') for axis in 'xyz']
         writer.add('imu_state', 'imu0/state.csv', state_fields)
+        if wave_audit:
+            writer.add('control','control/data.csv',['timestamp_ns','physics_step']+
+                [f'{n}:{k}' for n in names for k in ('target_position','target_velocity','target_acceleration',
+                    'readback_position_target','readback_velocity_target')])
         if acceleration_export:
             writer.add('integration_acceleration', 'imu0/integration_acceleration.csv',
                 ['timestamp_ns', 'physics_step', 'advance_copies', 'cacc_exports'] +
@@ -223,11 +238,16 @@ def capture(config, output):
         if simulation.get('record_solver_arrays',False):
             physical_fields=['qpos','qvel','qacc','qacc_warmstart','ctrl','actuator_force',
                 'qfrc_actuator','qfrc_passive','qfrc_bias','qfrc_smooth','qfrc_constraint',
-                'qfrc_applied','xfrc_applied','cfrc_int','cfrc_ext','cvel','xipos']
-            diagnostic_arrays={name:[] for name in [*physical_fields,'newton_body_q','newton_body_qd','target']}
+                'qfrc_applied','xfrc_applied','cfrc_int','cfrc_ext','cvel','xipos',
+                'cdof','cdof_dot','subtree_com','xpos','xquat']
+            diagnostic_arrays={name:[] for name in [*physical_fields,'newton_body_q','newton_body_qd','newton_body_qdd','target']}
         try:
             for step in range(1, schedule.steps+1):
-                target = targets(config['motion'], names, step*actual_dt, limits, config['duration_s'])
+                if wave_audit:
+                    target, target_velocity, target_acceleration = target_state(config['motion'],names,step*actual_dt,limits,config['duration_s'])
+                    robot.set_joint_velocity_target(torch.as_tensor(target_velocity[None],dtype=torch.float32,device='cuda:0'))
+                else:
+                    target = targets(config['motion'], names, step*actual_dt, limits, config['duration_s'])
                 if not np.array_equal(target, held):
                     robot.set_joint_position_target(torch.as_tensor(target[None], dtype=torch.float32, device='cuda:0'))
                     held = target.copy()
@@ -271,6 +291,7 @@ def capture(config, output):
                             diagnostic_arrays[name].append(getattr(solver.mjw_data,name).numpy().copy())
                         diagnostic_arrays['newton_body_q'].append(manager.get_state_0().body_q.numpy().copy())
                         diagnostic_arrays['newton_body_qd'].append(manager.get_state_0().body_qd.numpy().copy())
+                        diagnostic_arrays['newton_body_qdd'].append(manager.get_state_0().body_qdd.numpy().copy())
                         diagnostic_arrays['target'].append(target.copy())
                     if carrier:
                         writer.row('native_coordinates',[timestamp,origin_step+step,*solver.mjw_data.qpos.numpy()[0],*solver.mjw_data.qvel.numpy()[0]])
@@ -285,6 +306,11 @@ def capture(config, output):
                     qd = robot.data.joint_vel.torch.cpu().numpy()[0]
                     writer.row('joint', [timestamp, *np.column_stack((q[robot_indices],qd[robot_indices])).ravel()])
                     writer.row('target', [timestamp, *target[robot_indices]])
+                    if wave_audit:
+                        rp=robot.data.joint_pos_target.torch.cpu().numpy()[0]
+                        rv=robot.data.joint_vel_target.torch.cpu().numpy()[0]
+                        writer.row('control',[timestamp,origin_step+step,*np.column_stack(
+                            (target,target_velocity,target_acceleration,rp,rv)).ravel()])
                     if carrier:
                         from snake_vio.motion.targets import slide_target
                         si,pi = [names.index(carrier[key+'_joint']) for key in ('slide','pitch')]
@@ -327,3 +353,17 @@ def capture(config, output):
         sim.stop()
         sim_utils.SimulationContext.clear_instance()
         print(json.dumps({'output':str(output), 'state':'captured', 'counts': meta['expected_counts']}), flush=True)
+
+
+def main(argv=None):
+    """Internal worker; the public supervisor allocates IDs and seals the result."""
+    from snake_vio.common.io import inside, load_yaml
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--output',type=Path,required=True)
+    args=parser.parse_args(argv)
+    output=inside(args.output)
+    capture(load_yaml(output/'capture_config.yaml'),output)
+
+
+if __name__=='__main__':
+    main()

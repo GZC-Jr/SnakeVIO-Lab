@@ -6,7 +6,7 @@ resolution:
 - 480
 camera_hz: 30
 imu_hz: 200
-baseline_m: 0.1
+baseline_m: 0.05
 focal_length_mm: 4.0
 horizontal_aperture_mm: 6.4
 vertical_aperture_mm: 4.8
@@ -25,11 +25,11 @@ R_head_optical:
   - 0
 cam0_translation_head_m:
 - 0.09
-- 0.05
+- 0.025
 - 0.025
 cam1_translation_head_m:
 - 0.09
-- -0.05
+- -0.025
 - 0.025
 imu_translation_head_m:
 - 0.04

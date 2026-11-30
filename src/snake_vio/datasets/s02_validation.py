@@ -11,7 +11,7 @@ from snake_vio.recording.capture_contract import contract_sha256
 from snake_vio.sensors.projection_check import check_red_cube
 
 
-def validate_s02(path, meta, config, model, schedule):
+def validate_carrier(path, meta, config, model, schedule):
     errors, stats = [], {}
     def require(value, message):
         if not value:
@@ -103,7 +103,8 @@ def validate_s02(path, meta, config, model, schedule):
     along=delta@direction
     cross=float(np.linalg.norm(delta-np.outer(along,direction),axis=1).max())
     require(cross<=thresholds['max_base_cross_track_error_m'],'S02 base left the declared straight rail')
-    require(along[-1]>=thresholds['min_base_translation_m'],'S02 base did not actually translate')
+    require(thresholds['min_base_translation_m']==0 or along[-1]>=thresholds['min_base_translation_m'],
+            'S02 base did not actually translate')
     native_at_gt=[native[r['timestamp_ns']] for r in base]
     slide_q=np.array([float(r[f'mjc_qpos_{mapping["public_to_mjc_qpos"][si]}']) for r in native_at_gt])
     rail_pose_error=float(np.abs(base_pos-(origin+np.outer(slide_q,direction))).max())
@@ -161,4 +162,10 @@ def validate_s02(path, meta, config, model, schedule):
         native_public_coordinate_max_error=max_native_error,central_depth_min_valid_fraction=valid_min,
         rendered_marker_derotated_parallax_max_px=parallax,all_image_projection_max_error_px=max(projection_errors),
         carrier_sample_count=len(rows),robot_body_count=len(meta['robot_body_paths']),carrier_body_count=len(meta['carrier_body_paths']))
+    if meta['sequence_id']=='S03':
+        errors=[e.replace('S02','S03 carrier') for e in errors]
     return errors,stats
+
+
+# Keep the public S02 validator for existing callers and frozen source compatibility.
+validate_s02 = validate_carrier

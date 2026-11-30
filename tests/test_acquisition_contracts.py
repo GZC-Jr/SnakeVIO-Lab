@@ -28,14 +28,16 @@ def test_schedule_counts_and_long_run_rounding():
         Schedule(600, {"camera": 30}, 0.031)
 
 
-def test_optical_baseline_and_installed_gravity():
-    config = load_sequence(CODE / "configs/sequences/S01_smoke.yaml")["sensors"]
+@pytest.mark.parametrize('sequence', ['S01_smoke.yaml','S01_newton_smoke.yaml'])
+def test_optical_baseline_and_installed_gravity(sequence):
+    config = load_sequence(CODE / 'configs/sequences' / sequence)['sensors']
     R = np.asarray(config["R_head_optical"])
     assert np.linalg.det(R) == pytest.approx(1.)
     assert np.allclose(R @ [0, 0, 1], [1, 0, 0])
     assert np.allclose(R @ R_USD_OPTICAL @ [0, 0, -1], [1, 0, 0])
     baseline_head = np.array(config["cam1_translation_head_m"]) - config["cam0_translation_head_m"]
-    assert np.allclose(R.T @ baseline_head, [.1, 0, 0])
+    assert config['baseline_m'] == pytest.approx(.05)
+    assert np.allclose(R.T @ baseline_head, [.05, 0, 0])
     assert np.allclose(static_specific_force([np.sqrt(.5), 0, 0, np.sqrt(.5)]), [0, 9.81, 0])
     pose = pose_matrix([1, 2, 3], [0, 0, 0, 1])
     p, q = matrix_pose(pose)

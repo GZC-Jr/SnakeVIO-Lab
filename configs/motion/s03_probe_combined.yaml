@@ -1,0 +1,91 @@
+mode: articulated_spatial_wave
+synthetic: true
+target_rad: 0.0
+slide:
+  joint: synthetic_slide_y
+  direction_world:
+  - 0.0
+  - 1.0
+  - 0.0
+  speed_m_s: 0.01
+  rest_s: 0.25
+  ramp_s: 0.75
+  profile: quintic_velocity_ramp_with_analytic_position_integral
+  timing: One-second rests at both capture boundaries; two-second ramps; duration
+    changes cruise length only.
+excitation:
+- joint: synthetic_pitch_y
+  axis: Y in carriage frame
+  amplitude_rad: 0.03
+  frequency_hz: 0.25
+  phase_rad: 1.5707963267948966
+  offset_rad: 0.0
+  role: synthetic_carrier_head_pitch
+- joint: joint_1_2
+  axis: Z in original joint frame; readback required
+  amplitude_rad: 0.06
+  frequency_hz: 0.25
+  phase_rad: 0.0
+  offset_rad: 0.0
+  role: original_head_yaw
+diagnostic: true
+recipe_id: s03_diagnostic_combined
+velocity_feedforward: true
+spatial_parameterization: phase step in rad/segment, per effective Pitch or Yaw group
+  position; not rad/m
+full_excitation_interval: '[rest_s+ramp_s, duration_s-rest_s-ramp_s]; duration changes
+  plateau and stop time only'
+wave_groups:
+  pitch:
+    joints:
+    - joint: joint_4
+      topology_position: 0
+      direction_sign: -1
+    - joint: joint_9
+      topology_position: 1
+      direction_sign: -1
+    - joint: joint_14
+      topology_position: 2
+      direction_sign: -1
+    - joint: joint_19
+      topology_position: 3
+      direction_sign: -1
+    - joint: joint_24
+      topology_position: 4
+      direction_sign: -1
+    - joint: joint_29
+      topology_position: 5
+      direction_sign: -1
+    - joint: joint_34
+      topology_position: 6
+      direction_sign: 1
+    amplitude_rad: 0.04
+    frequency_hz: 0.25
+    offset_rad: 0.0
+    phase_offset_rad: 1.5707963267948966
+    phase_step_rad_per_segment: 1.0471975511965976
+  yaw:
+    joints:
+    - joint: joint_5
+      topology_position: 0
+      direction_sign: 1
+    - joint: joint_10
+      topology_position: 1
+      direction_sign: 1
+    - joint: joint_15
+      topology_position: 2
+      direction_sign: 1
+    - joint: joint_20
+      topology_position: 3
+      direction_sign: 1
+    - joint: joint_25
+      topology_position: 4
+      direction_sign: 1
+    - joint: joint_30
+      topology_position: 5
+      direction_sign: 1
+    amplitude_rad: 0.08
+    frequency_hz: 0.25
+    offset_rad: 0.0
+    phase_offset_rad: 0.0
+    phase_step_rad_per_segment: 1.0471975511965976

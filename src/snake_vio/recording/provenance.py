@@ -9,10 +9,16 @@ import subprocess
 from snake_vio.common.io import CODE, WORKSPACE, write_json
 
 
-def snapshot(output):
+def snapshot(output, config=None):
     output = Path(output)
     target = output / "provenance"
     target.mkdir(exist_ok=False)
+    if config and config.get('sequence_id') == 'S03':
+        for relative in config['runtime_inputs_sha256']:
+            if relative.startswith('assets/'):
+                dest=target/'runtime_assets'/relative
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(CODE/relative,dest)
     def git(*args):
         return subprocess.check_output(["git", "-C", str(CODE), *args])
     (target / "git_status.txt").write_bytes(git("status", "--porcelain=v1"))
@@ -28,7 +34,7 @@ def snapshot(output):
                 manifest[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
     for relative in ("pyproject.toml", "AGENTS.md", "README.md"):
         shutil.copyfile(CODE / relative, target / relative)
-    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "docs/setup/isaaclab3_newton_s01.md", "docs/setup/isaaclab3_newton_s02.md", "AGENTS.md"):
+    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "docs/setup/isaaclab3_newton_s01.md", "docs/setup/isaaclab3_newton_s02.md", "docs/setup/isaaclab3_newton_s03.md", "AGENTS.md"):
         path = WORKSPACE / relative
         if path.is_file():
             dest = target / "workspace_docs" / relative

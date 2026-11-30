@@ -47,9 +47,9 @@ def validate_newton_evidence(path, meta, config):
     if not carrier:
         require(meta['base_constraint']=='fixed_joint_to_world' and model['fixed_base'] is True, 'Actual base was not constrained')
     else:
-        require(meta['sequence_id']=='S02' and meta['synthetic_motion'] is True and
+        require(meta['sequence_id'] in ('S02','S03') and meta['sequence_id']==config['sequence_id'] and meta['synthetic_motion'] is True and
                 meta['base_constraint']==config['robot']['base_constraint']==model['base_constraint']==
-                'synthetic_physical_prismatic_slide_and_pitch_gimbal','S02 physical carrier constraint differs')
+                'synthetic_physical_prismatic_slide_and_pitch_gimbal',config['sequence_id']+' physical carrier constraint differs')
         specs = {entry['name']:entry for entry in model['dof_specifications']}
         si,pi = [specs[carrier[key+'_joint']]['native_joint_index'] for key in ('slide','pitch')]
         require(model['joint_types'][si]==0 and model['joint_types'][pi]==1 and
@@ -226,8 +226,13 @@ def validate_newton_evidence(path, meta, config):
         require(force_fd_rmse<=config['validation'].get('max_force_pose_fd_rmse_m_s2', 0.01),
                 'Native accelerometer differs from actual IMU position finite differences')
     if carrier:
-        from snake_vio.datasets.s02_validation import validate_s02
-        more_errors,more_stats=validate_s02(path,meta,config,model,schedule)
+        from snake_vio.datasets.s02_validation import validate_carrier
+        more_errors,more_stats=validate_carrier(path,meta,config,model,schedule)
+        errors.extend(more_errors)
+        stats.update(more_stats)
+    if meta['sequence_id']=='S03':
+        from snake_vio.datasets.s03_validation import validate_s03
+        more_errors,more_stats=validate_s03(path,meta,config,model,schedule)
         errors.extend(more_errors)
         stats.update(more_stats)
     return errors,stats

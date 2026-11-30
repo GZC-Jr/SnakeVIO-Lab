@@ -301,15 +301,73 @@ def validate_dataset(path):
             result["sequences"][sequence] = check
             if not check['passed']:
                 result['errors'].append(f'Sequence {sequence} failed validation')
+        if 'S03' in manifest['sequences'] and 'S03' not in manifest.get('repeat_sequences',{}):
+            result['errors'].append('S03 frozen dataset lacks full independent repeat evidence')
         for sequence,relative in manifest.get('repeat_sequences',{}).items():
             repeat_path=(path/relative).resolve()
             if not repeat_path.is_relative_to(path/'repeat') or sequence not in manifest['sequences']:
                 raise ValueError('Invalid independent repeat path/sequence')
             check=validate_sequence(repeat_path)
+            if load_yaml(repeat_path/'metadata.yaml')['sequence_id']!=sequence:
+                result['errors'].append('Independent repeat metadata/sequence mismatch')
             result.setdefault('repeat_sequences',{})[sequence]=check
             if not check['passed']:
                 result['errors'].append(f'Independent repeat {sequence} failed validation')
+            if sequence=='S03':
+                from snake_vio.datasets.s03_validation import compare_restarts
+                formal=path/'sequences'/sequence
+                if load_yaml(formal/'capture_config.yaml')['capture_stage']!='formal' or load_yaml(repeat_path/'capture_config.yaml')['capture_stage']!='repeat':
+                    result['errors'].append('S03 archive formal/repeat stage mismatch')
+                comparison=compare_restarts(formal,repeat_path)
+                result['repeat_comparison']=comparison
+                result['errors'].extend(comparison['errors'])
     except Exception as exc:
         result["errors"].append(f'{type(exc).__name__}: {exc}')
     result['passed'] = not result['errors']
     return result
+
+
+def main(argv=None):
+    """One maintenance CLI; scripts/ is reserved for capture and dataset production."""
+    import argparse
+    import subprocess
+    import sys
+    from snake_vio.common.io import CODE, WORKSPACE, inside, write_json
+    parser=argparse.ArgumentParser(description='Validate recorded data without starting simulation')
+    modes=parser.add_subparsers(dest='mode',required=True)
+    for mode in ('rollout','dataset','archive'):
+        sub=modes.add_parser(mode)
+        sub.add_argument('path',type=Path)
+        sub.add_argument('--report',type=Path,required=mode=='archive')
+    repeat=modes.add_parser('repeat',help='Compare independent S03 restarts')
+    repeat.add_argument('left',type=Path);repeat.add_argument('right',type=Path)
+    repeat.add_argument('--report',type=Path,required=True)
+    repeat.add_argument('--require-identical',action='store_true')
+    args=parser.parse_args(argv)
+    if args.mode=='archive':
+        # Fresh process plus empty checkout path: validation imports come from the frozen package.
+        import os
+        command=[sys.executable,'-B',str(CODE/'src/snake_vio/datasets/archive_reader.py'),str(args.path),'--report',str(args.report)]
+        return subprocess.run(command,env=dict(os.environ,PYTHONPATH='',CUDA_VISIBLE_DEVICES='-1')).returncode
+    if args.mode=='repeat':
+        from snake_vio.datasets.s03_validation import compare_restarts, verify_restart_identity
+        result=compare_restarts(inside(args.left),inside(args.right))
+        if args.require_identical:
+            result['whole_record_identity']=verify_restart_identity(args.left,args.right)
+            if not result['whole_record_identity']['passed']:
+                result['passed']=False
+                result['errors'].append('Whole-record byte identity failed')
+    else:
+        result=(validate_sequence if args.mode=='rollout' else validate_dataset)(inside(args.path))
+    if args.report:
+        report=inside(args.report)
+        if report.is_relative_to(WORKSPACE/'data/datasets'):
+            parser.error('Formal datasets are immutable; write reports to outputs or scratch')
+        write_json(report,result)
+    print(json.dumps(result,indent=2,ensure_ascii=False))
+    return 0 if result['passed'] else 1
+
+
+if __name__=='__main__':
+    import sys
+    sys.exit(main())

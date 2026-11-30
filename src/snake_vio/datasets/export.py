@@ -6,7 +6,7 @@ import re
 import shutil
 import uuid
 from snake_vio.common.io import WORKSPACE, inside, load_yaml, write_json, write_yaml
-from snake_vio.datasets.validation import validate_sequence
+from snake_vio.datasets.validation import validate_sequence, validate_dataset
 from snake_vio.recording.capture_contract import contract_sha256
 import numpy as np
 
@@ -43,8 +43,15 @@ def export_dataset(source, repeat, dataset_id, task_root):
     sequence_id = source_metadata['sequence_id']
     if not re.fullmatch(r'[A-Za-z0-9_-]+',sequence_id):
         raise ValueError('Invalid captured sequence ID')
-    if sequence_id=='S02' and contract_sha256(load_yaml(source/'capture_config.yaml')) != contract_sha256(load_yaml(repeat/'capture_config.yaml')):
-        raise ValueError('Repeated S02 model/sensors/motion/thresholds differ')
+    if sequence_id in ('S02','S03') and contract_sha256(load_yaml(source/'capture_config.yaml')) != contract_sha256(load_yaml(repeat/'capture_config.yaml')):
+        raise ValueError('Repeated model/sensors/motion/thresholds/runtime sources differ')
+    comparison = None
+    if sequence_id=='S03':
+        from snake_vio.datasets.s03_validation import compare_restarts
+        if source_metadata['capture_stage']!='formal' or repeat_metadata['capture_stage']!='repeat':
+            raise ValueError('S03 freeze requires formal and independent repeat stages')
+        comparison=compare_restarts(source,repeat)
+        if not comparison['passed']:raise ValueError(comparison['errors'])
     destination = inside(WORKSPACE / "data/datasets" / dataset_id)
     if destination.exists():
         raise FileExistsError(destination)
@@ -53,17 +60,19 @@ def export_dataset(source, repeat, dataset_id, task_root):
     sequence = staging / "sequences" / sequence_id
     sequence.parent.mkdir()
     shutil.copytree(source, sequence)
-    staged_check = validate_sequence(sequence)
+    staged_check = formal_check if sequence_id=='S03' else validate_sequence(sequence)
     if not staged_check["passed"]:
         write_json(staging / "failed_validation.json", staged_check)
         raise ValueError("Staged dataset failed independent validation")
     write_json(sequence / "validation.json", staged_check)
     write_json(staging / "repeat_validation.json", repeat_check)
-    if sequence_id=='S02':
+    if sequence_id in ('S02','S03'):
         # Preserve the independent restart's raw evidence and source; self-contained archives.
         shutil.copytree(repeat,staging/'repeat'/repeat.name)
         write_yaml(staging/'repeat_provenance.yaml',{'rollout_id':repeat.name,
             'metadata':repeat_metadata,'capture_config':load_yaml(repeat/'capture_config.yaml')})
+    if comparison is not None:
+        write_json(staging/'repeat_comparison.json',comparison)
     hashes = {}
     for file in sorted(staging.rglob("*")):
         if file.is_file():
@@ -75,7 +84,27 @@ def export_dataset(source, repeat, dataset_id, task_root):
     write_yaml(staging / "dataset_manifest.yaml", {"schema_version": source_metadata.get("schema_version", 1), "dataset_id": dataset_id,
                "frozen": True, "created_utc": datetime.now(timezone.utc).isoformat(),
                "sequences": [sequence_id], "source_rollout_id": source.name, "repeat_rollout_id": repeat.name,
-               "repeat_sequences": {sequence_id:'repeat/'+repeat.name} if sequence_id=='S02' else {},
+               "repeat_sequences": {sequence_id:'repeat/'+repeat.name} if sequence_id in ('S02','S03') else {},
                "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})
+    if sequence_id=='S03':
+        staged_dataset_check=validate_dataset(staging)
+        if not staged_dataset_check['passed']:
+            write_json(staging/'failed_validation.json',staged_dataset_check)
+            raise ValueError('Staged formal/repeat dataset failed full independent validation')
     staging.rename(destination)
     return destination
+
+
+def main(argv=None):
+    """Freeze a real formal/repeat pair; this is a data-producing public command."""
+    import argparse
+    import os
+    parser=argparse.ArgumentParser()
+    parser.add_argument('rollout',type=Path)
+    parser.add_argument('--repeat-rollout',type=Path,required=True)
+    parser.add_argument('--dataset-id',required=True)
+    default_task=os.environ.get('SNAKE_NEWTON_TASK_ROOT') or os.environ.get('SNAKE_TASK_ROOT')
+    parser.add_argument('--task-root',type=Path,default=default_task,required=not default_task)
+    args=parser.parse_args(argv)
+    print(export_dataset(args.rollout,args.repeat_rollout,args.dataset_id,args.task_root))
+    return 0
