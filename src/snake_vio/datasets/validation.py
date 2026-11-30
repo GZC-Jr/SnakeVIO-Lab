@@ -37,9 +37,20 @@ def validate_sequence(path):
         for file in path.rglob("*"):
             require(not file.is_symlink(), f"Symlink is not independently readable: {file.relative_to(path)}")
         meta = load_yaml(path / "metadata.yaml")
+        payload_file=path/'payload_manifest.json'
+        require(not meta.get('payload_checksums_required',False) or payload_file.is_file(),'Missing raw payload checksums')
+        if payload_file.is_file():
+            payload=json.loads(payload_file.read_text())
+            files={str(f.relative_to(path)) for f in path.rglob('*') if f.is_file() and f.name not in ('payload_manifest.json','validation.json')}
+            require(files==set(payload['sha256']),'Raw payload file list differs from sealed manifest')
+            for relative,digest in payload['sha256'].items():
+                file=(path/relative).resolve()
+                require(file.is_relative_to(path) and hashlib.sha256(file.read_bytes()).hexdigest()==digest,
+                        f'Raw payload SHA-256 mismatch: {relative}')
         newton = meta.get("backend") == "isaaclab3_newton"
         result["schema_version"] = meta["schema_version"]
         config = load_yaml(path / "capture_config.yaml")
+        require(meta['sequence_id']==config['sequence_id'], 'Sequence ID differs from capture configuration')
         stereo = load_yaml(path / "calibration/stereo.yaml")
         imu_cal = load_yaml(path / "calibration/imu.yaml")
         result["duration_s"] = float(meta["duration_s"])
@@ -160,6 +171,8 @@ def validate_sequence(path):
         for row in body_rows:
             require(row["body"] in grouped, f"Unexpected body: {row['body']}")
             matrix(row)
+            require(abs(np.linalg.norm([float(row[k]) for k in ('qx','qy','qz','qw')])-1)<=thresholds['quaternion_norm_tolerance'],
+                    'Body GT quaternion is not unit')
             if row["body"] in grouped:
                 grouped[row["body"]].append(row)
         expected_gt = [schedule.timestamp_ns(step) for step in schedule.sample_steps('gt')]
@@ -185,6 +198,8 @@ def validate_sequence(path):
         for row in image_rows:
             require(row["camera"] in image_group, "Unknown camera in image GT")
             matrix(row)
+            require(abs(np.linalg.norm([float(row[k]) for k in ('qx','qy','qz','qw')])-1)<=thresholds['quaternion_norm_tolerance'],
+                    'Image GT quaternion is not unit')
             image_group[row["camera"]].append(row)
         for i, name in enumerate(("cam0", "cam1")):
             require([(r['timestamp_ns'], r['rendering_frame']) for r in image_group[name]] ==
@@ -281,9 +296,19 @@ def validate_dataset(path):
             if not isinstance(sequence, str) or '/' in sequence or sequence in ('.','..'):
                 raise ValueError('Invalid sequence ID')
             check = validate_sequence(path / 'sequences' / sequence)
+            if load_yaml(path/'sequences'/sequence/'metadata.yaml')['sequence_id']!=sequence:
+                result['errors'].append(f'Sequence directory/metadata mismatch: {sequence}')
             result["sequences"][sequence] = check
             if not check['passed']:
                 result['errors'].append(f'Sequence {sequence} failed validation')
+        for sequence,relative in manifest.get('repeat_sequences',{}).items():
+            repeat_path=(path/relative).resolve()
+            if not repeat_path.is_relative_to(path/'repeat') or sequence not in manifest['sequences']:
+                raise ValueError('Invalid independent repeat path/sequence')
+            check=validate_sequence(repeat_path)
+            result.setdefault('repeat_sequences',{})[sequence]=check
+            if not check['passed']:
+                result['errors'].append(f'Independent repeat {sequence} failed validation')
     except Exception as exc:
         result["errors"].append(f'{type(exc).__name__}: {exc}')
     result['passed'] = not result['errors']

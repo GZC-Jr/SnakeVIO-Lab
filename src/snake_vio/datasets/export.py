@@ -7,6 +7,7 @@ import shutil
 import uuid
 from snake_vio.common.io import WORKSPACE, inside, load_yaml, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence
+from snake_vio.recording.capture_contract import contract_sha256
 import numpy as np
 
 
@@ -36,15 +37,20 @@ def export_dataset(source, repeat, dataset_id, task_root):
         if not calibration_equal(load_yaml(source / "calibration" / name), load_yaml(repeat / "calibration" / name)):
             raise ValueError("Repeated capture calibration differs")
     source_metadata, repeat_metadata = (load_yaml(path / "metadata.yaml") for path in (source, repeat))
-    for name in ("usd_sha256", "urdf_sha256", "versions", "dof_names", "body_paths", "seed", "backend"):
+    for name in ("sequence_id", "usd_sha256", "urdf_sha256", "versions", "dof_names", "body_paths", "seed", "backend", "base_constraint"):
         if source_metadata.get(name) != repeat_metadata.get(name):
             raise ValueError(f"Repeated capture provenance differs: {name}")
+    sequence_id = source_metadata['sequence_id']
+    if not re.fullmatch(r'[A-Za-z0-9_-]+',sequence_id):
+        raise ValueError('Invalid captured sequence ID')
+    if sequence_id=='S02' and contract_sha256(load_yaml(source/'capture_config.yaml')) != contract_sha256(load_yaml(repeat/'capture_config.yaml')):
+        raise ValueError('Repeated S02 model/sensors/motion/thresholds differ')
     destination = inside(WORKSPACE / "data/datasets" / dataset_id)
     if destination.exists():
         raise FileExistsError(destination)
     staging = inside(Path(task_root) / f"export_{dataset_id}_{uuid.uuid4().hex[:8]}", WORKSPACE / "scratch")
     staging.mkdir(parents=True, exist_ok=False)
-    sequence = staging / "sequences/S01"
+    sequence = staging / "sequences" / sequence_id
     sequence.parent.mkdir()
     shutil.copytree(source, sequence)
     staged_check = validate_sequence(sequence)
@@ -53,6 +59,11 @@ def export_dataset(source, repeat, dataset_id, task_root):
         raise ValueError("Staged dataset failed independent validation")
     write_json(sequence / "validation.json", staged_check)
     write_json(staging / "repeat_validation.json", repeat_check)
+    if sequence_id=='S02':
+        # Preserve the independent restart's raw evidence and source; self-contained archives.
+        shutil.copytree(repeat,staging/'repeat'/repeat.name)
+        write_yaml(staging/'repeat_provenance.yaml',{'rollout_id':repeat.name,
+            'metadata':repeat_metadata,'capture_config':load_yaml(repeat/'capture_config.yaml')})
     hashes = {}
     for file in sorted(staging.rglob("*")):
         if file.is_file():
@@ -63,7 +74,8 @@ def export_dataset(source, repeat, dataset_id, task_root):
             hashes[str(file.relative_to(staging))] = digest.hexdigest()
     write_yaml(staging / "dataset_manifest.yaml", {"schema_version": source_metadata.get("schema_version", 1), "dataset_id": dataset_id,
                "frozen": True, "created_utc": datetime.now(timezone.utc).isoformat(),
-               "sequences": ["S01"], "source_rollout_id": source.name, "repeat_rollout_id": repeat.name,
+               "sequences": [sequence_id], "source_rollout_id": source.name, "repeat_rollout_id": repeat.name,
+               "repeat_sequences": {sequence_id:'repeat/'+repeat.name} if sequence_id=='S02' else {},
                "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})
     staging.rename(destination)
     return destination

@@ -1,0 +1,28 @@
+mode: synthetic_slide
+synthetic: true
+target_rad: 0.0
+slide:
+  joint: synthetic_slide_y
+  direction_world:
+  - 0.0
+  - 1.0
+  - 0.0
+  speed_m_s: 0.0
+  rest_s: 0.25
+  ramp_s: 0.75
+  profile: quintic_velocity_ramp_with_analytic_position_integral
+  timing: One-second rests at both capture boundaries; two-second ramps; duration
+    changes cruise length only.
+excitation:
+- joint: synthetic_pitch_y
+  axis: Y in carriage frame
+  amplitude_rad: 0.012
+  frequency_hz: 0.17
+  phase_rad: 0.4
+  offset_rad: 0.0
+- joint: joint_1_2
+  axis: Z in original joint frame; readback required
+  amplitude_rad: 0.03
+  frequency_hz: 0.23
+  phase_rad: 0.0
+  offset_rad: 0.0

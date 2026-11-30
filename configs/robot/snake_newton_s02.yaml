@@ -1,0 +1,77 @@
+asset: assets/robots/snake_robot/urdf/snake_robot/snake_robot.usd
+source_urdf: assets/robots/snake_robot/urdf/snake_robot.urdf
+source_of_simulation_structure: existing_usd
+prim_path: /World/envs/env_0/Snake
+articulation_root_relative: synthetic_carriage
+head_relative: head_1_2
+base_relative: base_link
+world_translation_m:
+- 0.0
+- 0.0
+- 0.6
+base_constraint: synthetic_physical_prismatic_slide_and_pitch_gimbal
+expected_usd_revolute_names:
+- joint_1_1
+- joint_1_2
+- joint_4
+- joint_5
+- joint_9
+- joint_10
+- joint_14
+- joint_15
+- joint_19
+- joint_20
+- joint_24
+- joint_25
+- joint_29
+- joint_30
+- joint_34
+mass_override:
+  base_link:
+    mass_kg: 0.001
+    diagonal_inertia_kg_m2:
+    - 1.0e-06
+    - 1.0e-06
+    - 1.0e-06
+    reason: synthetic numerical regularization for Newton import of tiny original
+      base; not hardware identification
+drive:
+  stiffness: 200.0
+  damping: 5.0
+  max_force_nm: 20.0
+solver:
+  iterations: 40
+  ls_iterations: 15
+hardware_independent_actuator_count: null
+backend: isaaclab3_newton
+self_collision: Original USD/importer filtering retained; actual Newton filters archived
+carrier:
+  synthetic: true
+  body: synthetic_carriage
+  slide_joint: synthetic_slide_y
+  pitch_joint: synthetic_pitch_y
+  slide_axis_world:
+  - 0.0
+  - 1.0
+  - 0.0
+  slide_limits_m:
+  - -0.05
+  - 0.7
+  pitch_limits_rad:
+  - -0.05
+  - 0.05
+  mass_kg: 0.1
+  diagonal_inertia_kg_m2:
+  - 0.001
+  - 0.001
+  - 0.001
+  slide_drive:
+    stiffness: 20000.0
+    damping: 400.0
+    effort_limit: 1000.0
+  pitch_drive:
+    stiffness: 40000.0
+    damping: 1000.0
+    effort_limit: 2000.0
+  mechanism: Force-driven synthetic world Y rail; force-driven Y pitch gimbal; original
+    robot joints unchanged. Suspended at z=0.6 m; no ground gait or hardware validation.

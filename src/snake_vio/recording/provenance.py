@@ -28,7 +28,7 @@ def snapshot(output):
                 manifest[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
     for relative in ("pyproject.toml", "AGENTS.md", "README.md"):
         shutil.copyfile(CODE / relative, target / relative)
-    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "docs/setup/isaaclab3_newton_s01.md", "AGENTS.md"):
+    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "docs/setup/isaaclab3_newton_s01.md", "docs/setup/isaaclab3_newton_s02.md", "AGENTS.md"):
         path = WORKSPACE / relative
         if path.is_file():
             dest = target / "workspace_docs" / relative
@@ -39,3 +39,20 @@ def snapshot(output):
             "python": platform.python_version(), "platform": platform.platform()}
     write_json(target / "source_manifest.json", info)
     return info
+
+
+def seal_rollout(output):
+    """Seal completed or failed raw evidence after child logs/process state close."""
+    output=Path(output)
+    hashes={}
+    for file in sorted(output.rglob('*')):
+        if file.is_file() and file.name not in ('payload_manifest.json','validation.json'):
+            if file.is_symlink():
+                raise ValueError('Raw rollout payload cannot contain symlinks')
+            digest=hashlib.sha256()
+            with file.open('rb') as stream:
+                for block in iter(lambda:stream.read(1024*1024),b''):
+                    digest.update(block)
+            hashes[str(file.relative_to(output))]=digest.hexdigest()
+    write_json(output/'payload_manifest.json',{'schema_version':1,'sha256':hashes,
+        'excluded_files':['payload_manifest.json','validation.json']})

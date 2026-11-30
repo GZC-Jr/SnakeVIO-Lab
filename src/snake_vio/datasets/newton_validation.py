@@ -28,13 +28,37 @@ def validate_newton_evidence(path, meta, config):
     require(not backend['loaded_kit_modules'] and not backend['loaded_optix_rtcore_libraries'], 'Kit/RTX runtime was loaded')
     process = json.loads((path/'process.json').read_text())
     require(process['exit_code']==0, 'Newton process did not exit successfully')
+    if 'execution_mode' in meta:
+        requested=config['simulation'].get('use_cuda_graph',True)
+        require(meta['execution_mode']=={'requested_cuda_graph':requested,'actual_graph_present_after_warmup':requested},
+                'Newton eager/CUDA graph execution mode differs')
     environment = json.loads((path/'provenance/environment/manifest.json').read_text())
     require(environment['isaaclab_release']=='v3.0.0' and environment['isaaclab_commit']=='e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4', 'Incorrect pinned Isaac Lab version')
     require(environment['configuration']=={'physics':'newton_mjwarp','renderer':'newton_renderer','visualizer':'none'}, 'Incorrect platform selection')
     require((path/environment['third_party_source_archive']).is_file(), 'Missing archived SDK source')
     require(environment['versions']==meta['versions'], 'Dependency versions differ across metadata')
+    if 'native_imu_implementation' in meta:
+        source=meta['native_imu_implementation']
+        archived=(path/source['archived_path']).resolve()
+        require(archived.is_relative_to(path) and hashlib.sha256(archived.read_bytes()).hexdigest()==source['sha256'],
+                'Native SensorIMU implementation source hash differs')
     model = json.loads((path/'newton_model.json').read_text())
-    require(model['fixed_base'] is True, 'Actual base was not constrained')
+    carrier = config['robot'].get('carrier')
+    if not carrier:
+        require(meta['base_constraint']=='fixed_joint_to_world' and model['fixed_base'] is True, 'Actual base was not constrained')
+    else:
+        require(meta['sequence_id']=='S02' and meta['synthetic_motion'] is True and
+                meta['base_constraint']==config['robot']['base_constraint']==model['base_constraint']==
+                'synthetic_physical_prismatic_slide_and_pitch_gimbal','S02 physical carrier constraint differs')
+        specs = {entry['name']:entry for entry in model['dof_specifications']}
+        si,pi = [specs[carrier[key+'_joint']]['native_joint_index'] for key in ('slide','pitch')]
+        require(model['joint_types'][si]==0 and model['joint_types'][pi]==1 and
+            model['joint_parent_body_indices'][si]==-1 and
+            model['joint_child_body_indices'][si]==model['joint_parent_body_indices'][pi] and
+            Path(model['native_body_labels'][model['joint_child_body_indices'][pi]]).name==config['robot']['base_relative'],
+            'Imported rail/gimbal joint topology differs')
+        require(np.allclose(model['joint_axis'][model['joint_dof_start'][si]],carrier['slide_axis_world'],atol=1e-7),
+            'Imported slide direction differs')
     require(model['dof_names']==meta['dof_names'] and model['body_paths']==meta['body_paths'], 'Actual model mappings differ')
     require(np.all(np.asarray(model['body_mass_kg'])>0), 'Invalid imported mass')
     require(np.all(np.linalg.eigvalsh(np.asarray(model['body_inertia_kg_m2']))>0), 'Invalid imported inertia')
@@ -126,9 +150,9 @@ def validate_newton_evidence(path, meta, config):
                             'compatibility_layer': 'newton_acceleration_export.py'}
         require(all(Path(sources[name]['path']).name == filename for name, filename in expected_sources.items()),
                 'Integration acceleration source points to a wrapper instead of native implementation')
-        require(export.get('evidence_schema_version') == 2, 'Unsupported integration acceleration evidence schema')
+        require(export.get('evidence_schema_version') == (3 if carrier else 2), 'Unsupported integration acceleration evidence schema')
         mapping = export.get('dof_mapping', {})
-        names = meta['dof_names']
+        names = meta['public_dof_names'] if carrier else meta['dof_names']
         public_to_mjc = mapping.get('public_to_mjc_dof', [])
         public_to_newton = mapping.get('public_to_newton_dof', [])
         mjc_to_newton = mapping.get('mjc_to_newton_dof', [[]])
@@ -139,7 +163,7 @@ def validate_newton_evidence(path, meta, config):
                 and [mjc_to_newton[0][i] for i in public_to_mjc] == public_to_newton,
                 'Integration acceleration DOF mapping differs')
         model_dofs = {Path(label).name: model['joint_dof_start'][i]
-                      for i, label in enumerate(model['native_joint_labels']) if model['joint_types'][i] == 1}
+                      for i, label in enumerate(model['native_joint_labels']) if model['joint_types'][i] in (0,1)}
         require(public_to_newton == [model_dofs[name] for name in names],
                 'Integration acceleration DOF mapping disagrees with imported model')
         expected_fields = ['timestamp_ns', 'physics_step', 'advance_copies', 'cacc_exports'] + [
@@ -161,6 +185,17 @@ def validate_newton_evidence(path, meta, config):
                 and export['actual_device_cacc_exports'] - export['origin_device_cacc_exports'] == schedule.steps,
                 'Integration acceleration export did not execute on every physical step')
         stats['integration_acceleration_export_steps'] = schedule.steps
+        if carrier:
+            specs = mapping.get('dof_specifications',[])
+            require(specs==model['dof_specifications']==meta['dof_specifications'], 'Scalar DOF roles/units differ')
+            require([s['position_unit'] for s in specs]==['m' if s['kind']=='prismatic' else 'rad' for s in specs],
+                'Prismatic coordinates were mislabeled as rotation')
+            require(mapping.get('mjc_qpos_shape')==mapping.get('mjc_qvel_shape')==mapping.get('mjc_qacc_shape')==[1,len(names)]
+                and sorted(mapping.get('public_to_mjc_qpos',[]))==list(range(len(names)))
+                and mapping.get('quaternion_coordinates')==[], 'Native scalar coordinate layout differs')
+            coordinates=read('imu0/native_coordinates.csv')
+            require(len(coordinates)==len(raw) and all(a['timestamp_ns']==b['timestamp_ns'] and a['physics_step']==b['physics_step']
+                for a,b in zip(coordinates,raw)), 'Native coordinate/state association differs')
     if config['motion']['mode'] != 'position_drive':
         from PIL import Image
         from scipy.spatial.transform import Rotation
@@ -190,4 +225,9 @@ def validate_newton_evidence(path, meta, config):
         # omitted the key retain the previously declared strict 0.01 bound.
         require(force_fd_rmse<=config['validation'].get('max_force_pose_fd_rmse_m_s2', 0.01),
                 'Native accelerometer differs from actual IMU position finite differences')
+    if carrier:
+        from snake_vio.datasets.s02_validation import validate_s02
+        more_errors,more_stats=validate_s02(path,meta,config,model,schedule)
+        errors.extend(more_errors)
+        stats.update(more_stats)
     return errors,stats

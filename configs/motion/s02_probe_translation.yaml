@@ -1,0 +1,16 @@
+mode: synthetic_slide
+synthetic: true
+target_rad: 0.0
+slide:
+  joint: synthetic_slide_y
+  direction_world:
+  - 0.0
+  - 1.0
+  - 0.0
+  speed_m_s: 0.01
+  rest_s: 0.25
+  ramp_s: 0.75
+  profile: quintic_velocity_ramp_with_analytic_position_integral
+  timing: One-second rests at both capture boundaries; two-second ramps; duration
+    changes cruise length only.
+excitation: []

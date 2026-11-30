@@ -1,6 +1,8 @@
 """Actual Kitless Newton acquisition; SDK imports are confined to this backend."""
 import argparse
 import json
+import hashlib
+import inspect
 import os
 from pathlib import Path
 import shutil
@@ -39,7 +41,8 @@ def capture(config, output):
     launcher_args = parser.parse_args(['--viz', 'none', '--device', 'cuda:0'])
     cfg = sim_utils.SimulationCfg(dt=1/simulation['physics_hz'], device='cuda:0', use_fabric=False,
         gravity=tuple(simulation['gravity_world_m_s2']),
-        physics=NewtonCfg(solver_cfg=MJWarpSolverCfg(**simulation['solver']), num_substeps=1),
+        physics=NewtonCfg(solver_cfg=MJWarpSolverCfg(**simulation['solver']), num_substeps=1,
+                          use_cuda_graph=simulation.get('use_cuda_graph',True)),
         save_logs_to_file=False, log_dir=str(output / 'logs'))
     write_json(output / 'status.json', {'state': 'starting'})
     with launch_simulation(cfg, launcher_args):
@@ -65,26 +68,26 @@ def capture(config, output):
             raise ValueError(f'Unknown Newton acceleration export mode: {export_mode}')
         info = actual_model(scene, manager, config)
         rig = NewtonRig(scene, manager, info)
+        native_imu_source=Path(inspect.getsourcefile(type(rig.native_imu))).resolve()
+        archived_native_imu='provenance/environment/native_imu_source.py'
+        shutil.copyfile(native_imu_source,output/archived_native_imu)
+        native_imu_implementation={'path':str(native_imu_source),'archived_path':archived_native_imu,
+            'sha256':hashlib.sha256(native_imu_source.read_bytes()).hexdigest(),
+            'measurement_path':'Unmodified native SensorIMU kernel on actual Newton body_q/body_qd/body_qdd',
+            'root_velocity_note':'Constrained-root public COM accessor can warn and return zeros; acquisition uses per-body native Newton state, not that accessor.'}
         backend = verify_runtime(manager, rig.cameras)
         write_json(output / 'newton_model.json', info)
         write_json(output / 'runtime_backend.json', backend)
-        names, bodies = info['dof_names'], info['body_paths']
-        acceleration_mapping = None
-        if acceleration_export:
-            # MJWarp coordinates and Isaac Lab public coordinates are distinct
-            # orders. Resolve the mapping from actual imported scalar DOFs.
-            joint_indices = [[i for i, label in enumerate(info['native_joint_labels'])
-                              if Path(label).name == name and info['joint_types'][i] == 1] for name in names]
-            if any(len(indices) != 1 for indices in joint_indices):
-                raise RuntimeError('Cannot identify each public revolute DOF in the imported model')
-            public_to_newton = [info['joint_dof_start'][indices[0]] for indices in joint_indices]
-            mjc_to_newton = solver.mjc_dof_to_newton_dof.numpy()
-            if mjc_to_newton.shape != (1, len(names)) or sorted(mjc_to_newton[0]) != sorted(public_to_newton):
-                raise RuntimeError('Unsupported MJWarp acceleration coordinate mapping')
-            public_to_mjc = [mjc_to_newton[0].tolist().index(i) for i in public_to_newton]
-            acceleration_mapping = {'public_dof_names': names, 'public_to_newton_dof': public_to_newton,
-                'mjc_to_newton_dof': mjc_to_newton.tolist(), 'public_to_mjc_dof': public_to_mjc}
-        limits = dict(zip(names, info['actual_dof_limits_rad']))
+        names, bodies = info['public_dof_names'], info['body_paths']
+        robot_names = info['dof_names']
+        robot_indices = [names.index(name) for name in robot_names]
+        carrier = config['robot'].get('carrier')
+        # qpos and tangent-space velocity/acceleration are mapped independently.
+        from snake_vio.simulation.newton_coordinates import scalar_mapping
+        acceleration_mapping = scalar_mapping(info, solver.mjc_dof_to_newton_dof.numpy(),
+            solver.mj_q_start.numpy(), solver.mjw_data.qpos.shape, solver.mjw_data.qvel.shape)
+        public_to_mjc = acceleration_mapping['public_to_mjc_dof']
+        limits = dict(zip(names, info['actual_public_dof_limits']))
         held = targets({'mode': 'position_drive', 'target_rad': 0.}, names, 0, limits)
         robot.set_joint_position_target(torch.as_tensor(held[None], dtype=torch.float32, device='cuda:0'))
         warmup = round(simulation['warmup_s'] * simulation['physics_hz'])
@@ -94,7 +97,7 @@ def capture(config, output):
             scene.update(sim.get_physics_dt())
         acceleration_origin = acceleration_export.metadata() if acceleration_export else {'implementation': 'native_unmodified'}
         if acceleration_export:
-            acceleration_origin.update(evidence_schema_version=2, dof_mapping=acceleration_mapping)
+            acceleration_origin.update(evidence_schema_version=3 if carrier else 2, dof_mapping=acceleration_mapping)
         actual_dt = float(solver.mjw_model.opt.timestep.numpy().ravel()[0])
         configured_dt = sim.get_physics_dt()
         if abs(actual_dt-configured_dt) > 1.e-9 or manager._num_substeps != 1:
@@ -169,8 +172,9 @@ def capture(config, output):
             'sample_phase_steps': {key: 0 for key in rates}, 'imu_delivery_latency_steps': 0,
             'imu_timestamp_representation': 'integer step association; no native IMU timestamp',
             'requested_hz': rates, 'expected_counts': {key: schedule.count(key) for key in rates},
-            'dof_names': names, 'body_paths': bodies,
-            'authored_body_paths': [config['robot']['prim_path'] + '/' + Path(body['path']).name for body in audit['usd']['bodies']],
+            'dof_names': robot_names, 'public_dof_names':names, 'dof_specifications':info['dof_specifications'],
+            'body_paths': bodies,'robot_body_paths':info['robot_body_paths'],'carrier_body_paths':info['carrier_body_paths'],
+            'authored_body_paths': [config['robot']['prim_path'] + '/' + Path(body['path']).name for body in audit['usd']['bodies']] + info['carrier_body_paths'],
             'omitted_urdf_links': sorted(set(audit['urdf']['links']) - set(robot.body_names)),
             'fixed_joint_merge': info['fixed_joint_merge'], 'base_constraint': config['robot']['base_constraint'],
             'mass_overrides': config['robot']['mass_override'], 'hardware_independent_actuators': None,
@@ -181,11 +185,27 @@ def capture(config, output):
             'gpu_mapping': env['gpu_mapping_row'], 'quaternion_order': 'xyzw', 'timestamp_unit': 'ns',
             'frames': 'world right handed Z up; head actor frame; optical RDF; tilted native IMU site',
             'imu_site_index': rig.site, 'imu_parent_body': manager.backend.model.body_label[rig.site_body],
+            'native_imu_implementation':native_imu_implementation,
             'acceleration_export': acceleration_origin,
+            'native_coordinate_mapping':acceleration_mapping,
+            'preconditions':config.get('preconditions',{}),
+            'payload_checksums_required':True,
+            'synthetic_motion':bool(carrier),'motion_mechanism':carrier['mechanism'] if carrier else 'Fixed-base robot joints',
             'capture_completed': False}
+        meta['execution_mode']={'requested_cuda_graph':simulation.get('use_cuda_graph',True),
+            'actual_graph_present_after_warmup':manager._graph is not None}
         write_yaml(output / 'metadata.yaml', meta)
         sim.stage.Flatten().Export(str(output / 'derived_scene.usda'))
-        writer = Recorder(output, names, png_compression_level=simulation['png_compression_level'], raw_imu_fields=RAW_FIELDS)
+        writer = Recorder(output, robot_names, png_compression_level=simulation['png_compression_level'], raw_imu_fields=RAW_FIELDS)
+        if carrier:
+            writer.add('carrier','carrier/data.csv',['timestamp_ns','physics_step','slide_position_m','slide_velocity_m_s',
+                'slide_target_m','slide_target_velocity_m_s','slide_target_acceleration_m_s2',
+                'pitch_position_rad','pitch_velocity_rad_s','pitch_target_rad'])
+            writer.add('native_coordinates','imu0/native_coordinates.csv',['timestamp_ns','physics_step']+
+                [f'{kind}_{i}' for kind,size in [('mjc_qpos',solver.mjw_data.qpos.shape[1]),('mjc_qvel',solver.mjw_data.qvel.shape[1])]
+                 for i in range(size)])
+            writer.add('visibility','sampling/visibility.csv',['timestamp_ns','camera','physics_step',
+                'central_valid_depth_fraction','central_min_depth_m','central_max_depth_m'])
         writer.add('trace', 'sampling/camera_trace.csv', ['timestamp_ns','camera','physics_step','sdk_frame','render_call_id','solver_time_s'])
         state_fields = ['timestamp_ns','physics_step'] + [f'{kind}_{axis}' for kind in ('v_com_w','omega_w','a_com_w','alpha_w') for axis in 'xyz']
         writer.add('imu_state', 'imu0/state.csv', state_fields)
@@ -199,9 +219,15 @@ def capture(config, output):
         native_expected = native_origin.copy()
         max_clock_error = 0.
         last_clock = solver_origin
+        diagnostic_arrays={}
+        if simulation.get('record_solver_arrays',False):
+            physical_fields=['qpos','qvel','qacc','qacc_warmstart','ctrl','actuator_force',
+                'qfrc_actuator','qfrc_passive','qfrc_bias','qfrc_smooth','qfrc_constraint',
+                'qfrc_applied','xfrc_applied','cfrc_int','cfrc_ext','cvel','xipos']
+            diagnostic_arrays={name:[] for name in [*physical_fields,'newton_body_q','newton_body_qd','target']}
         try:
             for step in range(1, schedule.steps+1):
-                target = targets(config['motion'], names, step*actual_dt, limits)
+                target = targets(config['motion'], names, step*actual_dt, limits, config['duration_s'])
                 if not np.array_equal(target, held):
                     robot.set_joint_position_target(torch.as_tensor(target[None], dtype=torch.float32, device='cuda:0'))
                     held = target.copy()
@@ -227,12 +253,27 @@ def capture(config, output):
                         writer.pose('images', timestamp, frame['pose'], prefix=(f'cam{eye}', frame['rendering_frame']))
                         writer.row('trace', [timestamp, f'cam{eye}', origin_step+step, frame['rendering_frame'],
                                             len(rig.render_events)-2+eye+1, native_time])
+                        if carrier:
+                            depth=frame['depth']
+                            h,w=depth.shape[:2]
+                            center=depth[h//4:3*h//4,w//4:3*w//4]
+                            valid=np.isfinite(center)&(center>sensors['clipping_range_m'][0])&(center<sensors['clipping_range_m'][1])
+                            writer.row('visibility',[timestamp,f'cam{eye}',origin_step+step,float(valid.mean()),
+                                float(center[valid].min()) if valid.any() else 0.,float(center[valid].max()) if valid.any() else 0.])
                 if imu_due:
                     gyro, force, velocity, acceleration = rig.read_imu(configured_dt)
                     writer.row('imu', [timestamp, *gyro, *force])
                     writer.row('imu_raw', [timestamp, associated_time, origin_step+step, rig.refresh_id,
                                            native_time, *gyro, *force])
                     writer.row('imu_state', [timestamp, origin_step+step, *velocity, *acceleration])
+                    if diagnostic_arrays:
+                        for name in physical_fields:
+                            diagnostic_arrays[name].append(getattr(solver.mjw_data,name).numpy().copy())
+                        diagnostic_arrays['newton_body_q'].append(manager.get_state_0().body_q.numpy().copy())
+                        diagnostic_arrays['newton_body_qd'].append(manager.get_state_0().body_qd.numpy().copy())
+                        diagnostic_arrays['target'].append(target.copy())
+                    if carrier:
+                        writer.row('native_coordinates',[timestamp,origin_step+step,*solver.mjw_data.qpos.numpy()[0],*solver.mjw_data.qvel.numpy()[0]])
                     if acceleration_export:
                         evidence = acceleration_export.read_evidence()
                         writer.row('integration_acceleration', [timestamp, origin_step+step,
@@ -242,8 +283,13 @@ def capture(config, output):
                 if joint_due:
                     q = robot.data.joint_pos.torch.cpu().numpy()[0]
                     qd = robot.data.joint_vel.torch.cpu().numpy()[0]
-                    writer.row('joint', [timestamp, *np.column_stack((q,qd)).ravel()])
-                    writer.row('target', [timestamp, *target])
+                    writer.row('joint', [timestamp, *np.column_stack((q[robot_indices],qd[robot_indices])).ravel()])
+                    writer.row('target', [timestamp, *target[robot_indices]])
+                    if carrier:
+                        from snake_vio.motion.targets import slide_target
+                        si,pi = [names.index(carrier[key+'_joint']) for key in ('slide','pitch')]
+                        ideal = slide_target(config['motion']['slide'],step*actual_dt,config['duration_s'])
+                        writer.row('carrier',[timestamp,origin_step+step,q[si],qd[si],target[si],ideal[1],ideal[2],q[pi],qd[pi],target[pi]])
                 if gt_due:
                     matrices = rig.bodies()
                     camera_poses = rig.camera_poses()
@@ -259,6 +305,8 @@ def capture(config, output):
                         raise TimeoutError('Capture wall time exceeded configured limit')
         finally:
             writer.close()
+        if diagnostic_arrays:
+            np.savez_compressed(output/'diagnostics/solver_arrays.npz',**{key:np.asarray(value) for key,value in diagnostic_arrays.items()})
         meta.update(capture_completed=True, actual_simulation_duration_s=schedule.steps*actual_dt,
                     final_physics_step=sim._physics_step_count, solver_clock_final_s=last_clock,
                     solver_clock_recurrence_max_error_s=max_clock_error,
@@ -271,7 +319,7 @@ def capture(config, output):
                     raise RuntimeError(f'Acceleration export did not execute on every physical step: {key}')
             final_export['origin_device_advance_copies'] = acceleration_origin['actual_device_advance_copies']
             final_export['origin_device_cacc_exports'] = acceleration_origin['actual_device_cacc_exports']
-            final_export.update(evidence_schema_version=2, dof_mapping=acceleration_mapping)
+            final_export.update(evidence_schema_version=3 if carrier else 2, dof_mapping=acceleration_mapping)
             meta['acceleration_export'] = final_export
         write_yaml(output / 'metadata.yaml', meta)
         write_json(output / 'runtime_backend.json', verify_runtime(manager, rig.cameras))

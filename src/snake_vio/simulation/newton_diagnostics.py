@@ -22,7 +22,7 @@ def diagnose(rollout, output):
     output.mkdir(parents=True, exist_ok=False)
     config = load_yaml(rollout/'capture_config.yaml')
     actual, desired = rows(rollout/'encoder/data.csv'), rows(rollout/'encoder/target.csv')
-    joint = config['motion']['joint']
+    joint = config['motion'].get('joint','joint_1_2')
     tj = np.array([int(row['timestamp_ns'])/1.e9 for row in actual])
     q = np.array([float(row[joint+':position_rad']) for row in actual])
     target = np.array([float(row[joint+':target_rad']) for row in desired])
@@ -42,7 +42,7 @@ def diagnose(rollout, output):
     figures, ax = plt.subplots(2,2,figsize=(12,7),constrained_layout=True)
     ax[0,0].plot(tj,target,label='target')
     ax[0,0].plot(tj,q,label='actual',linestyle='--')
-    ax[0,0].set(title=joint+' (fixed base)',ylabel='Angle [rad]')
+    ax[0,0].set(title=joint+' ('+config['robot']['base_constraint']+')',ylabel='Angle [rad]')
     ax[0,0].legend()
     for index,label in enumerate('xyz'):
         ax[0,1].plot(ti,gyro[:,index],label='native '+label,color=f'C{index}')
@@ -76,6 +76,25 @@ def diagnose(rollout, output):
     figures.suptitle('Newton native IMU and actual camera-pose consistency')
     figures.savefig(output/'motion_consistency.png',dpi=160)
     plt.close(figures)
+    if config['motion']['mode']=='synthetic_slide':
+        carriage=rows(rollout/'carrier/data.csv')
+        tc=np.array([int(r['timestamp_ns'])/1e9 for r in carriage])
+        fig,panels=plt.subplots(2,2,figsize=(12,7),constrained_layout=True)
+        for key,label in [('slide_position_m','actual'),('slide_target_m','target')]:
+            panels[0,0].plot(tc,[float(r[key]) for r in carriage],label=label)
+        for key,label in [('slide_velocity_m_s','actual'),('slide_target_velocity_m_s','target')]:
+            panels[0,1].plot(tc,[float(r[key]) for r in carriage],label=label)
+        for key,label in [('pitch_position_rad','actual'),('pitch_target_rad','target')]:
+            panels[1,0].plot(tc,[float(r[key]) for r in carriage],label=label)
+        for j,label in enumerate('xyz'):
+            panels[1,1].plot(ti,positions[:,j]-positions[0,j],label=label)
+        for panel,title,unit in zip(panels.flat,['Synthetic rail position','Rail speed','Synthetic pitch gimbal','Actual IMU world translation'],['m','m/s','rad','m']):
+            panel.set(title=title,xlabel='Simulation time after warmup [s]',ylabel=unit)
+            panel.grid(alpha=.2)
+            panel.legend()
+        fig.suptitle('S02 suspended synthetic carrier; force driven, no terrestrial gait claim')
+        fig.savefig(output/'carrier_tracking.png',dpi=160)
+        plt.close(fig)
     figures, panels=plt.subplots(2,1,figsize=(12,6),constrained_layout=True)
     native_world_acc=rotations.apply(force)+np.asarray(config['simulation']['gravity_world_m_s2'])
     for index,label in enumerate('xyz'):

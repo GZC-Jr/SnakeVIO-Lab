@@ -15,9 +15,10 @@ def inside(path, root=WORKSPACE):
     return result
 
 
-def new_output(label):
+def new_output(label, root=None):
     name = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{label}_{uuid.uuid4().hex[:6]}"
-    path = inside(WORKSPACE / "outputs/rollouts" / name)
+    root = inside(root or WORKSPACE / "outputs/rollouts", WORKSPACE / "outputs/rollouts")
+    path = inside(root / name, root)
     path.mkdir(parents=True, exist_ok=False)
     return path
 

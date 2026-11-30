@@ -66,6 +66,37 @@ def build_scene(config, output):
         api = UsdPhysics.MassAPI.Apply(stage.GetPrimAtPath(default_path + '/' + name))
         api.CreateMassAttr(value['mass_kg'])
         api.CreateDiagonalInertiaAttr(Gf.Vec3f(*value['diagonal_inertia_kg_m2']))
+    carrier = robot.get('carrier')
+    if carrier:
+        if not carrier['synthetic']:
+            raise ValueError('The additional slide must be explicitly synthetic')
+        base = stage.GetPrimAtPath(default_path + '/' + robot['base_relative'])
+        base.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+        carriage_path = default_path + '/' + carrier['body']
+        carriage = UsdGeom.Xform.Define(stage, carriage_path).GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(carriage)
+        UsdPhysics.ArticulationRootAPI.Apply(carriage)
+        # Moving the articulation anchor must retain the original fixture's policy.
+        source_self_collision=base.GetAttribute('physxArticulation:enabledSelfCollisions').Get()
+        if source_self_collision is not False:
+            raise ValueError('Original fixture self-collision policy requires explicit re-audit')
+        carriage.CreateAttribute('newton:selfCollisionEnabled',Sdf.ValueTypeNames.Bool).Set(False)
+        mass = UsdPhysics.MassAPI.Apply(carriage)
+        mass.CreateMassAttr(carrier['mass_kg'])
+        mass.CreateDiagonalInertiaAttr(Gf.Vec3f(*carrier['diagonal_inertia_kg_m2']))
+        slide = UsdPhysics.PrismaticJoint.Define(stage, carriage_path + '/' + carrier['slide_joint'])
+        slide.CreateBody1Rel().SetTargets([carriage.GetPath()])
+        slide.CreateAxisAttr('Y')
+        # The world anchor is authored in world coordinates; spawning translates the whole model.
+        slide.CreateLocalPos0Attr(Gf.Vec3f(*robot['world_translation_m']))
+        slide.CreateLowerLimitAttr(carrier['slide_limits_m'][0])
+        slide.CreateUpperLimitAttr(carrier['slide_limits_m'][1])
+        pitch = UsdPhysics.RevoluteJoint.Define(stage, carriage_path + '/' + carrier['pitch_joint'])
+        pitch.CreateBody0Rel().SetTargets([carriage.GetPath()])
+        pitch.CreateBody1Rel().SetTargets([base.GetPath()])
+        pitch.CreateAxisAttr('Y')
+        pitch.CreateLowerLimitAttr(float(np.rad2deg(carrier['pitch_limits_rad'][0])))
+        pitch.CreateUpperLimitAttr(float(np.rad2deg(carrier['pitch_limits_rad'][1])))
     derived = models / 'robot_newton.usda'
     stage.Flatten().Export(str(derived))
     derived_audit = audit_usd(derived)
@@ -73,17 +104,24 @@ def build_scene(config, output):
         raise ValueError('Derived Newton model is not self-contained')
     write_json(models / 'derivation.json', {'source_sha256':usd_audit['usd_sha256'],
         'derived_sha256':sha256(derived),'synthetic':True,'material_changes':material_changes,
-        'mass_overrides':robot['mass_override'],'fixed_root':'UsdFileCfg.fix_root_link=True at registered spawn',
+        'mass_overrides':robot['mass_override'],'base_constraint':robot['base_constraint'],
+        'carrier':carrier,'fixed_root':not bool(carrier),
         'derived_unresolved':derived_audit['unresolved']})
 
     cfg = InteractiveSceneCfg(num_envs=1, env_spacing=5.)
     drive = robot['drive']
+    actuators = {'hold': ImplicitActuatorCfg(joint_names_expr=robot['expected_usd_revolute_names'], stiffness=drive['stiffness'],
+                    damping=drive['damping'], effort_limit_sim=drive['max_force_nm'])}
+    if carrier:
+        for name in ('slide','pitch'):
+            spec = carrier[name+'_drive']
+            actuators[name] = ImplicitActuatorCfg(joint_names_expr=[carrier[name+'_joint']],
+                stiffness=spec['stiffness'], damping=spec['damping'], effort_limit_sim=spec['effort_limit'])
     cfg.snake = ArticulationCfg(
         prim_path='{ENV_REGEX_NS}/Snake',
-        spawn=sim_utils.UsdFileCfg(usd_path=str(derived), fix_root_link=True),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(derived), fix_root_link=None if carrier else True),
         init_state=ArticulationCfg.InitialStateCfg(pos=tuple(robot['world_translation_m'])),
-        actuators={'hold': ImplicitActuatorCfg(joint_names_expr=['.*'], stiffness=drive['stiffness'],
-                    damping=drive['damping'], effort_limit_sim=drive['max_force_nm'])})
+        actuators=actuators)
 
     def box(path, pos, size, color, collision=False):
         return AssetBaseCfg(prim_path=path, spawn=sim_utils.CuboidCfg(
@@ -127,9 +165,12 @@ def actual_model(scene, manager, config):
     robot = scene['snake']
     model = manager.backend.model
     names = list(robot.joint_names)
-    if set(names) != set(config['robot']['expected_usd_revolute_names']):
+    robot_names = config['robot']['expected_usd_revolute_names']
+    carrier = config['robot'].get('carrier')
+    auxiliary_names = [carrier[k+'_joint'] for k in ('slide','pitch')] if carrier else []
+    if set(names) != set(robot_names + auxiliary_names):
         raise ValueError(f'Unexpected actual Newton DOFs: {names}')
-    if not robot.is_fixed_base:
+    if not carrier and not robot.is_fixed_base:
         raise ValueError('S01 requires the actual Newton root to be fixed')
     paths = [config['robot']['prim_path'] + '/' + name for name in robot.body_names]
     if not set(paths).issubset(set(model.body_label)):
@@ -140,23 +181,49 @@ def actual_model(scene, manager, config):
         raise ValueError('Nonfinite/nonpositive imported mass or inertia')
     if np.any(np.linalg.eigvalsh(inertia) <= 0):
         raise ValueError('Imported body inertia is not positive definite')
-    return {'dof_names': names, 'body_paths': paths, 'backend_joint_names': list(robot.backend_joint_names),
+    types, labels = model.joint_type.numpy(), list(model.joint_label)
+    specifications = []
+    for name in names:
+        indices = [i for i,label in enumerate(labels) if Path(label).name == name and types[i] in (0,1)]
+        if len(indices) != 1:
+            raise ValueError(f'Expected one scalar prismatic/revolute DOF for {name}')
+        i = indices[0]
+        kind = 'prismatic' if types[i] == 0 else 'revolute'
+        if kind == 'prismatic' and (not carrier or name != carrier['slide_joint']):
+            raise ValueError('Unexpected translation DOF')
+        specifications.append({'name':name,'native_joint_index':i,'kind':kind,
+            'position_unit':'m' if kind=='prismatic' else 'rad',
+            'velocity_unit':'m/s' if kind=='prismatic' else 'rad/s',
+            'acceleration_unit':'m/s^2' if kind=='prismatic' else 'rad/s^2',
+            'role':'robot' if name in robot_names else 'synthetic_carrier'})
+    return {'dof_names': [name for name in names if name in robot_names],
+            'public_dof_names':names,'dof_specifications':specifications,
+            'body_paths': paths, 'backend_joint_names': list(robot.backend_joint_names),
             'backend_body_names': list(robot.backend_body_names), 'native_body_labels': list(model.body_label),
             'native_joint_labels': list(model.joint_label), 'joint_types': model.joint_type.numpy().tolist(),
             'joint_parent_body_indices': model.joint_parent.numpy().tolist(),
             'joint_child_body_indices': model.joint_child.numpy().tolist(),
             'joint_axis': model.joint_axis.numpy().tolist(),
             'joint_dof_start': model.joint_qd_start.numpy().tolist(),
+            'joint_coord_start':model.joint_q_start.numpy().tolist(),
+            'joint_dof_count':model.joint_dof_count,'joint_coord_count':model.joint_coord_count,
             'body_indices': [model.body_label.index(path) for path in paths],
             'body_mass_kg': masses.tolist(), 'body_inertia_kg_m2': inertia.tolist(),
             'body_com_m': model.body_com.numpy().tolist(),
             'shape_count': model.shape_count, 'shape_labels': list(model.shape_label),
             'shape_flags': model.shape_flags.numpy().tolist(),
+            'shape_body_indices':model.shape_body.numpy().tolist(),
             'collision_filter_pair_count': len(model.shape_collision_filter_pairs),
             'collision_filter_pairs': [list(pair) for pair in sorted(model.shape_collision_filter_pairs)],
             'fixed_base': bool(robot.is_fixed_base), 'fixed_joint_merge': 'No authored links lost; see body list comparison',
+            'base_constraint':config['robot']['base_constraint'],
+            'robot_body_paths':[p for p in paths if not carrier or Path(p).name != carrier['body']],
+            'carrier_body_paths':[p for p in paths if carrier and Path(p).name == carrier['body']],
             'actual_controller_kp': robot.data.joint_stiffness.torch.cpu().numpy().tolist(),
             'actual_controller_kd': robot.data.joint_damping.torch.cpu().numpy().tolist(),
-            'actual_effort_limits_nm': robot.data.joint_effort_limits.torch.cpu().numpy().tolist(),
+            'actual_effort_limits': robot.data.joint_effort_limits.torch.cpu().numpy().tolist(),
+            'actual_effort_limit_units':['N' if s['kind']=='prismatic' else 'N*m' for s in specifications],
+            'actual_effort_limits_nm': robot.data.joint_effort_limits.torch.cpu().numpy()[:,[names.index(n) for n in names if n in robot_names]].tolist(),
             'inertial_source': 'Authored masses; importer-derived inertia where source USD inertia is zero; finalized arrays archived; not hardware identification',
-            'actual_dof_limits_rad': robot.data.joint_pos_limits.torch.cpu().numpy()[0].tolist()}
+            'actual_public_dof_limits':robot.data.joint_pos_limits.torch.cpu().numpy()[0].tolist(),
+            'actual_dof_limits_rad': robot.data.joint_pos_limits.torch.cpu().numpy()[0,[names.index(n) for n in names if n in robot_names]].tolist()}
