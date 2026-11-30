@@ -1,0 +1,19 @@
+{
+  "schema_version": 3,
+  "environment_id": "snakevio-isaaclab3-newton-v1",
+  "status": "formal",
+  "environment_type": "python-venv",
+  "workspace_relative_root": "data/environments/snakevio-isaaclab3-newton-v1",
+  "python_relative_path": "venv/bin/python",
+  "source_relative_path": "IsaacLab",
+  "version_manifest": "newton_version_manifest.json",
+  "dependency_lock": "requirements-newton-cu128.lock.txt",
+  "reference_rollout": "outputs/rollouts/isaaclab3_newton_20261129/20261129T164638Z_S01_newton_3153d1",
+  "retention": "Preserve the complete installed formal root. Historical scratch evidence is archived under outputs/reports/workspace_maintenance_20261130; legacy scratch aliases were removed by explicit cleanup request. Use fresh scratch tasks for runtime caches.",
+  "promotion": "Relocated the existing validated installation on the same filesystem; repaired path references and RECORD metadata only. No reinstall, package upgrade, or conversion to Conda.",
+  "legacy_workspace_relative_root": "scratch/isaaclab3_kitless_probe_20261129_a1",
+  "legacy_compatibility_links": [],
+  "relocation_manifest": "RELOCATION.json",
+  "legacy_path_status": "removed_after_evidence_archival_by_user_authorized_scratch_cleanup",
+  "legacy_path_mapping": "outputs/path_mappings.json"
+}

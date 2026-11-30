@@ -26,3 +26,4 @@ validation:
   max_gyro_fd_rmse_rad_s: 0.002
   min_temporal_rgb_mean_abs_difference: 0.1
   min_sensor_rotation_motion_rad: 0.02
+  max_force_pose_fd_rmse_m_s2: 0.01

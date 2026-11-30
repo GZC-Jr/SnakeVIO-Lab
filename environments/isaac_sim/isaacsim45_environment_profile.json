@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "environment_id": "snakevio-isaacsim45-v1",
+  "status": "retained_existing_installation",
+  "environment_type": "python-venv",
+  "workspace_relative_root": "data/environments/snakevio-isaacsim45-v1",
+  "python_relative_path": "venv/bin/python",
+  "offline_usd_reader_relative_path": "offline-deps",
+  "version_manifest": "version_manifest.json",
+  "dependency_lock": "requirements.lock.txt",
+  "promotion": "Preserved the existing Isaac Sim 4.5 installation before the user-authorized scratch cleanup. Relocation and launcher/RECORD path repairs only; no reinstall or package upgrade.",
+  "activation_entry": "runtime.sh",
+  "execution_entry": "run.sh"
+}

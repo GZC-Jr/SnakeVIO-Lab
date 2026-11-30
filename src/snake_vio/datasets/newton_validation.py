@@ -102,6 +102,65 @@ def validate_newton_evidence(path, meta, config):
         solver_clock_recurrence_max_error_s=clock_error,solver_clock_accumulation_drift_s=meta['solver_clock_accumulation_drift_s'],
         projection_max_error_px=max(item['max_bbox_error_px'] for item in projection['cameras']),
         render_call_count=len(traces),native_imu_refresh_count=len(raw))
+    if config['simulation'].get('acceleration_export') == 'implicitfast_integrator':
+        export = meta.get('acceleration_export', {})
+        require(export.get('implementation') == 'newton_1_6_1_mjwarp_3_12_0_implicitfast_integration_acceleration_export'
+                and export.get('installed') is True, 'Missing integration acceleration export provenance')
+        require(export.get('generation_uses_ground_truth') is False
+                and export.get('generation_uses_position_or_velocity_differences') is False
+                and export.get('native_sensor_kernel_modified') is False
+                and export.get('writes_native_qacc_or_warmstart') is False,
+                'Integration acceleration export contract differs')
+        require(export.get('versions') == {name: meta['versions'][name]
+                for name in ('newton', 'mujoco', 'mujoco-warp', 'warp-lang')},
+                'Integration acceleration export dependency versions differ')
+        sources = export.get('sources', {})
+        require(set(sources) == {'forward', 'smooth', 'solver', 'compatibility_layer'},
+                'Incomplete integration acceleration export source archive')
+        for entry in sources.values():
+            archived = (path / entry['archived_path']).resolve()
+            require(archived.is_relative_to(path.resolve()) and archived.is_file()
+                    and hashlib.sha256(archived.read_bytes()).hexdigest() == entry['sha256'],
+                    'Integration acceleration export source archive hash differs')
+        expected_sources = {'forward': 'forward.py', 'smooth': 'smooth.py', 'solver': 'solver_mujoco.py',
+                            'compatibility_layer': 'newton_acceleration_export.py'}
+        require(all(Path(sources[name]['path']).name == filename for name, filename in expected_sources.items()),
+                'Integration acceleration source points to a wrapper instead of native implementation')
+        require(export.get('evidence_schema_version') == 2, 'Unsupported integration acceleration evidence schema')
+        mapping = export.get('dof_mapping', {})
+        names = meta['dof_names']
+        public_to_mjc = mapping.get('public_to_mjc_dof', [])
+        public_to_newton = mapping.get('public_to_newton_dof', [])
+        mjc_to_newton = mapping.get('mjc_to_newton_dof', [[]])
+        require(mapping.get('public_dof_names') == names
+                and sorted(public_to_mjc) == list(range(len(names)))
+                and len(public_to_newton) == len(names) and len(set(public_to_newton)) == len(names)
+                and len(mjc_to_newton) == 1 and len(mjc_to_newton[0]) == len(names)
+                and [mjc_to_newton[0][i] for i in public_to_mjc] == public_to_newton,
+                'Integration acceleration DOF mapping differs')
+        model_dofs = {Path(label).name: model['joint_dof_start'][i]
+                      for i, label in enumerate(model['native_joint_labels']) if model['joint_types'][i] == 1}
+        require(public_to_newton == [model_dofs[name] for name in names],
+                'Integration acceleration DOF mapping disagrees with imported model')
+        expected_fields = ['timestamp_ns', 'physics_step', 'advance_copies', 'cacc_exports'] + [
+            f'{kind}_{name}' for kind in ('continuous_qacc', 'integration_qacc') for name in names]
+        with (path/'imu0/integration_acceleration.csv').open(newline='') as stream:
+            require(next(csv.reader(stream)) == expected_fields, 'Integration acceleration trace columns differ')
+        evidence = read('imu0/integration_acceleration.csv')
+        require(len(evidence) == len(raw), 'Incomplete integration acceleration trace')
+        origin_step = meta['simulation_origin_physics_step']
+        for measurement, entry in zip(raw, evidence):
+            require(entry['timestamp_ns'] == measurement['timestamp_ns']
+                    and entry['physics_step'] == measurement['physics_step'],
+                    'Integration acceleration trace/state association differs')
+            step = int(entry['physics_step']) - origin_step
+            require(int(entry['advance_copies']) == export['origin_device_advance_copies'] + step
+                    and int(entry['cacc_exports']) == export['origin_device_cacc_exports'] + step,
+                    'Integration acceleration export did not execute at the sampled physical step')
+        require(export['actual_device_advance_copies'] - export['origin_device_advance_copies'] == schedule.steps
+                and export['actual_device_cacc_exports'] - export['origin_device_cacc_exports'] == schedule.steps,
+                'Integration acceleration export did not execute on every physical step')
+        stats['integration_acceleration_export_steps'] = schedule.steps
     if config['motion']['mode'] != 'position_drive':
         from PIL import Image
         from scipy.spatial.transform import Rotation
@@ -127,7 +186,8 @@ def validate_newton_evidence(path, meta, config):
         force_native=np.array([[float(row[k]) for k in ('ax','ay','az')] for row in raw])
         force_fd_rmse=float(np.sqrt(np.mean((force_fd[2:-2]-force_native[2:-2])**2)))
         stats['force_pose_fd_rmse_m_s2_excluding_two_endpoints']=force_fd_rmse
-        if 'max_force_pose_fd_rmse_m_s2' in config['validation']:
-            require(force_fd_rmse<=config['validation']['max_force_pose_fd_rmse_m_s2'],
-                    'Native accelerometer differs from actual IMU position finite differences')
+        # All Newton motion captures must pass this gate; legacy configs that
+        # omitted the key retain the previously declared strict 0.01 bound.
+        require(force_fd_rmse<=config['validation'].get('max_force_pose_fd_rmse_m_s2', 0.01),
+                'Native accelerometer differs from actual IMU position finite differences')
     return errors,stats

@@ -13,6 +13,7 @@ warmup_s: 2
 seed: 42
 png_compression_level: 1
 max_wall_seconds: 1800
+acceleration_export: implicitfast_integrator
 solver:
   iterations: 40
   ls_iterations: 15

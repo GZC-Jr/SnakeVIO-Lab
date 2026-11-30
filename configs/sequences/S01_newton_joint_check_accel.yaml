@@ -27,6 +27,6 @@ validation:
   min_temporal_rgb_mean_abs_difference: 0.1
   min_sensor_rotation_motion_rad: 0.02
   max_force_pose_fd_rmse_m_s2: 0.01
-  force_fd_precision_budget: Second central difference of float32-derived positions
+  force_fd_precision_budget: Two successive central first differences of float32-derived positions
     at 200 Hz; two endpoint samples excluded; 0.01 m/s2 bound covers conservative
     coordinate quantization and integration-phase error; declared before this capture

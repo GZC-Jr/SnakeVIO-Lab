@@ -10,4 +10,4 @@ esac
 command -v bwrap >/dev/null || { echo 'Install bubblewrap or audit an equivalent filesystem sandbox first.' >&2; exit 2; }
 exec bwrap --die-with-parent --ro-bind / / \
   --bind "$SNAKE_WORKSPACE" "$SNAKE_WORKSPACE" --dev-bind /dev /dev --proc /proc \
-  --chdir "$SNAKE_EFFECTIVE_CWD" "$SNAKE_TASK_ROOT/venv/bin/python" "$@"
+  --chdir "$SNAKE_EFFECTIVE_CWD" "$SNAKE_ISAACSIM_PYTHON" "$@"

@@ -19,6 +19,8 @@
 
 不要在仓库内新建 `data/`、`outputs/`、`scratch/`、`logs/`、`results/` 等平行存储目录。完整工作区下的临时脚本、测试临时文件、缓存和构建产物均定向到已登记的 `workspace/scratch/<task_id>/`。
 
+已安装环境在完整工作区 data/environments/ 下保留：Newton 使用 snakevio-isaaclab3-newton-v1，既有 Isaac Sim 4.5 使用 snakevio-isaacsim45-v1。代码仓库只保存定义和入口；不把缓存、venv 或输出移入 Git。
+
 ## 数据与版本
 
 - 保留官方基线核心，通过适配层解决格式与启动差异；核心修改在用户授权范围内单独记录。

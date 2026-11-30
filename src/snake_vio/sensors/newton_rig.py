@@ -55,7 +55,8 @@ class NewtonRig:
         # on this completed solver state, then copy through the Isaac Lab wrapper.
         self.native_imu.update(state)
         self.refresh_id += 1
-        self.imu.update(dt, force_recompute=True)
+        # scene.update already advances the wrapper clock on every physics step.
+        self.imu.update(0., force_recompute=True)
         gyro = self.imu.data.ang_vel_b.torch.cpu().numpy()[0].copy()
         force = self.imu.data.lin_acc_b.torch.cpu().numpy()[0].copy()
         native_gyro = self.native_imu.gyroscope.numpy()[0]

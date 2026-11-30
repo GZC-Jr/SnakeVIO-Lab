@@ -3,7 +3,9 @@
 set -euo pipefail
 SNAKE_CODE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 SNAKE_WORKSPACE="$(cd -- "$SNAKE_CODE/.." && pwd -P)"
-export SNAKE_TASK_ROOT="${SNAKE_TASK_ROOT:-$SNAKE_WORKSPACE/scratch/isaac_s01_20261129}"
+export SNAKE_TASK_ROOT="${SNAKE_TASK_ROOT:-$SNAKE_WORKSPACE/scratch/isaac_sim_run_$(date -u +%Y%m%dT%H%M%SZ)_$$}"
+export SNAKE_ISAACSIM_ENV_ROOT="${SNAKE_ISAACSIM_ENV_ROOT:-$SNAKE_WORKSPACE/data/environments/snakevio-isaacsim45-v1}"
+export SNAKE_ISAACSIM_PYTHON="${SNAKE_ISAACSIM_PYTHON:-$SNAKE_ISAACSIM_ENV_ROOT/venv/bin/python}"
 case "$(realpath -m -- "$SNAKE_TASK_ROOT")/" in
   "$SNAKE_WORKSPACE/scratch/"*) ;;
   *) echo 'SNAKE_TASK_ROOT must resolve inside workspace/scratch' >&2; return 2 ;;

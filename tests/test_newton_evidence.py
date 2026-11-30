@@ -53,7 +53,8 @@ def test_missing_stereo_render_calls_are_rejected(real_copy):
         file.write_bytes(original)
 
 
-def test_force_pose_gate_rejects_real_high_damping_diagnostic(tmp_path):
+@pytest.mark.parametrize('remove_gate', [False, True])
+def test_force_pose_gate_rejects_real_high_damping_diagnostic(tmp_path, remove_gate):
     import yaml
     value=os.environ.get('SNAKE_REAL_NEWTON_MOTION_ROLLOUT')
     if not value:
@@ -64,5 +65,34 @@ def test_force_pose_gate_rejects_real_high_damping_diagnostic(tmp_path):
     shutil.copytree(source,copy)
     config=load_yaml(copy/'capture_config.yaml')
     config['validation']['max_force_pose_fd_rmse_m_s2']=0.01
+    if remove_gate:
+        config['validation'].pop('max_force_pose_fd_rmse_m_s2')
     (copy/'capture_config.yaml').write_text(yaml.safe_dump(config))
     assert 'Native accelerometer differs from actual IMU position finite differences' in check(copy)
+
+
+def test_acceleration_export_graph_replay_count_is_verified(real_copy):
+    file = real_copy/'imu0/integration_acceleration.csv'
+    if not file.exists():
+        pytest.skip('Requires a real repaired Newton capture')
+    original = mutate(file, lambda rows: rows[0].update(cacc_exports=str(int(rows[0]['cacc_exports'])-1)))
+    try:
+        assert 'Integration acceleration export did not execute at the sampled physical step' in check(real_copy)
+    finally:
+        file.write_bytes(original)
+
+
+def test_acceleration_trace_requires_dof_columns(real_copy):
+    file = real_copy/'imu0/integration_acceleration.csv'
+    if not file.exists():
+        pytest.skip('Requires a real repaired Newton capture')
+    original = file.read_bytes()
+    try:
+        with file.open(newline='') as stream:
+            reader = csv.reader(stream)
+            rows = [row[:4] for row in reader]
+        with file.open('w', newline='') as stream:
+            csv.writer(stream).writerows(rows)
+        assert 'Integration acceleration trace columns differ' in check(real_copy)
+    finally:
+        file.write_bytes(original)
