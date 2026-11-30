@@ -1,0 +1,51 @@
+name: synthetic_newton
+synthetic: true
+calibration_source: explicitly_configured_simulation
+resolution:
+- 640
+- 480
+camera_hz: 30
+imu_hz: 200
+baseline_m: 0.1
+focal_length_mm: 4.0
+horizontal_aperture_mm: 6.4
+vertical_aperture_mm: 4.8
+clipping_range_m:
+- 0.01
+- 20.0
+R_head_optical:
+- - 0
+  - 0
+  - 1
+- - -1
+  - 0
+  - 0
+- - 0
+  - -1
+  - 0
+cam0_translation_head_m:
+- 0.09
+- 0.05
+- 0.025
+cam1_translation_head_m:
+- 0.09
+- -0.05
+- 0.025
+imu_translation_head_m:
+- 0.04
+- 0.0
+- 0.02
+imu_quaternion_head_xyzw:
+- 0.17216259343480453
+- 0.12854320606946854
+- -0.022665635416815415
+- 0.9763825861650423
+imu_read_gravity: true
+imu_noise:
+  added_noise: false
+  gyro_std_rad_s: 0.0
+  accel_std_m_s2: 0.0
+imu_delivery_latency_steps: 0
+imu_timestamp_representation: integer state-step association; native SensorIMU provides
+  no timestamp
+imu_mount_note: Deliberately tilted 20 deg X then 15 deg Y to validate gravity projection

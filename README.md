@@ -1,6 +1,6 @@
 # SnakeVIO-Lab
 
-Isaac Sim-based platform for snake robot simulation, synchronized stereo–IMU dataset generation, and reproducible Stereo VIO evaluation.
+Snake robot simulation, synchronized stereo–IMU datasets, and Stereo VIO tooling for Isaac Sim 4.5 and Kitless Isaac Lab 3.0 + Newton.
 
 本目录是项目的 Git 仓库根目录，管理蛇形机器人仿真、数据集工具、Stereo VIO 适配与评价的代码、正式配置和环境定义。
 
@@ -45,3 +45,13 @@ bash environments/isaac_sim/run.sh scripts/validate_dataset.py \
 VIO 基线、网络训练和高精度动力学辨识尚未开展。提交和推送按用户明确授权执行；开始修改前阅读 `AGENTS.md`。
 
 小幅运动已验证关节跟踪与传感器刚性连接，但 TGS/PGS 两条诊断序列均发现原生陀螺仪与实际姿态差分不一致，未验收为动态 VIO 数据集。`S01_joint_check` 与 `S01_joint_check_pgs` 的校验会显式报告该问题；已验收的静止数据不受影响。
+
+## Kitless Isaac Lab 3.0 / Newton 后端
+
+独立入口 `scripts/run_newton_capture.py` 已实际通过 InteractiveScene + Newton MJWarp GPU 物理 + NewtonWarpRenderer，无 GUI。发布版本固定 v3.0.0，使用 Python 3.12.12 / PyTorch 2.11.0+cu128，配置为 physics=newton_mjwarp、renderer=newton_renderer、visualizer=none。环境定义与精确锁文件为 `environments/isaac_sim/*newton*`，与既有 4.5 入口分别启动。
+
+已完成 2 秒集成、10 秒 S01、60 秒正式、独立 10 秒重复及冻结数据集验收。640×480、0.10 m、30 Hz 双目，200 Hz 原生 IMU 和实际状态 GT，100 Hz 关节状态及目标。新数据为完整工作区的 `data/datasets/s01_static_newton_20261129_v1`；系统 Python 可仅使用数据集内的归档校验源码，独立核验全部文件且不导入仿真 SDK。v2 保留原始 IMU 与状态步关联，v1 数据继续可读。
+
+固定基座小幅运动的陀螺仪/姿态差分 RMS 已通过 0.002 rad/s 门限，但原生加速度与位置差分尚未闭合：基准约 0.1424 m/s²，低阻尼对照约 0.0698 m/s²，后者未过预设 0.01 门限。两条序列保留作诊断，不归档为动态 VIO 数据。真实独立硬件驱动数、高精度动力学和 VIO 算法仍未验证。
+
+安装/环境复用、10/60 秒采集、校验、导出和独立读取命令见完整工作区 `docs/setup/isaaclab3_newton_s01.md`，准确路径、计数、误差与失败证据见 `docs/reports/isaaclab3_newton_phase1_20261129.md`。当前改动保留为未提交状态。

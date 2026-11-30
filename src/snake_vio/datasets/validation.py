@@ -37,6 +37,8 @@ def validate_sequence(path):
         for file in path.rglob("*"):
             require(not file.is_symlink(), f"Symlink is not independently readable: {file.relative_to(path)}")
         meta = load_yaml(path / "metadata.yaml")
+        newton = meta.get("backend") == "isaaclab3_newton"
+        result["schema_version"] = meta["schema_version"]
         config = load_yaml(path / "capture_config.yaml")
         stereo = load_yaml(path / "calibration/stereo.yaml")
         imu_cal = load_yaml(path / "calibration/imu.yaml")
@@ -118,16 +120,22 @@ def validate_sequence(path):
         require([(r['timestamp_ns'], r['rendering_frame'], r['rendering_time_s']) for r in cam_rows[0]] ==
                 [(r['timestamp_ns'], r['rendering_frame'], r['rendering_time_s']) for r in cam_rows[1]], "Left/right frames are not synchronous")
         imu_rows, imu_times = channel("imu", "imu0/data.csv", "imu", ["timestamp_ns", "wx", "wy", "wz", "fx", "fy", "fz"])
-        raw_rows, raw_times = channel("imu_raw", "imu0/raw.csv", "imu", ["timestamp_ns", "sensor_time_s", "wx", "wy", "wz", "ax", "ay", "az", "qx", "qy", "qz", "qw"])
+        if newton:
+            from snake_vio.sensors.newton_rig import RAW_FIELDS
+            raw_fields = RAW_FIELDS
+        else:
+            raw_fields = ["timestamp_ns", "sensor_time_s", "wx", "wy", "wz", "ax", "ay", "az", "qx", "qy", "qz", "qw"]
+        raw_rows, raw_times = channel("imu_raw", "imu0/raw.csv", "imu", raw_fields)
         for actual, raw in zip(imu_rows, raw_rows):
             require(actual["timestamp_ns"] == raw["timestamp_ns"], "Raw/output IMU timestamps differ")
             native_time = float(raw["sensor_time_s"])
-            precision_bound = abs(float(np.spacing(np.float32(native_time)))) / 2.
+            precision_bound = 0. if newton else abs(float(np.spacing(np.float32(native_time)))) / 2.
             require(abs(native_time - meta["simulation_origin_s"] - int(raw["timestamp_ns"])/1e9) <= thresholds["sensor_time_tolerance_s"] + precision_bound, "Raw IMU sensor time is stale")
             require(np.allclose([float(actual[k]) for k in ('wx','wy','wz','fx','fy','fz')],
                                 [float(raw[k]) for k in ('wx','wy','wz','ax','ay','az')], atol=1e-10, rtol=0), "IMU output violates declared identity conversion")
-            q = np.array([float(raw[k]) for k in ('qx','qy','qz','qw')])
-            require(abs(np.linalg.norm(q)-1) <= thresholds["quaternion_norm_tolerance"], "Raw IMU orientation is invalid")
+            if not newton:
+                q = np.array([float(raw[k]) for k in ('qx','qy','qz','qw')])
+                require(abs(np.linalg.norm(q)-1) <= thresholds["quaternion_norm_tolerance"], "Raw IMU orientation is invalid")
         require(imu_cal["read_gravity"] is True and imu_cal["output"] == "specific_force", "Unsupported IMU gravity convention")
         joint_fields = ["timestamp_ns"] + [f"{n}:{suffix}" for n in names for suffix in ("position_rad", "velocity_rad_s")]
         joints, joint_times = channel("joint", "encoder/data.csv", "joint", joint_fields)
@@ -197,16 +205,18 @@ def validate_sequence(path):
             from scipy.spatial.transform import Rotation
             orientations = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in channels['imu_pose']])
             pose_times = np.array([int(row['timestamp_ns']) for row in channels['imu_pose']]) / 1e9
-            raw_orientations = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in raw_rows])
             rotation = Rotation.from_quat(orientations)
             gyro = np.array([[float(row[k]) for k in ('wx','wy','wz')] for row in imu_rows])
             finite_difference = (rotation[:-1].inv()*rotation[1:]).as_rotvec()/np.diff(pose_times)[:,None]
             residual = finite_difference-(gyro[:-1]+gyro[1:])/2
             rmse = float(np.sqrt(np.mean(residual**2)))
-            orientation_error = float((rotation.inv()*Rotation.from_quat(raw_orientations)).magnitude().max())
-            result['statistics'].update(gyro_fd_rmse_rad_s=rmse, raw_imu_orientation_max_error_rad=orientation_error)
+            result['statistics'].update(gyro_fd_rmse_rad_s=rmse)
             require(rmse <= thresholds['max_gyro_fd_rmse_rad_s'], 'Dynamic gyro differs from actual IMU pose finite differences')
-            require(orientation_error <= thresholds['extrinsic_rotation_tolerance_rad'], 'Raw IMU orientation/source-time GT mismatch')
+            if not newton:
+                raw_orientations = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in raw_rows])
+                orientation_error = float((rotation.inv()*Rotation.from_quat(raw_orientations)).magnitude().max())
+                result['statistics']['raw_imu_orientation_max_error_rad'] = orientation_error
+                require(orientation_error <= thresholds['extrinsic_rotation_tolerance_rad'], 'Raw IMU orientation/source-time GT mismatch')
         if config["motion"]["mode"] == "position_drive":
             omega = np.array([[float(row[k]) for k in ("wx", "wy", "wz")] for row in imu_rows])
             force_errors = []
@@ -228,6 +238,12 @@ def validate_sequence(path):
                 rotation = float((2*np.arccos(np.clip(np.abs(quats @ quats[0]), 0, 1))).max())
                 result["statistics"][name + "_static_drift"] = {"translation_m": drift, "rotation_rad": rotation}
                 require(drift <= thresholds["max_static_translation_drift_m"] and rotation <= thresholds["max_static_rotation_drift_rad"], f"{name}: static GT drift exceeds configured tolerance")
+        if newton:
+            require(meta["schema_version"] == 2, "Newton requires explicit format version 2")
+            from snake_vio.datasets.newton_validation import validate_newton_evidence
+            extra_errors, extra_stats = validate_newton_evidence(path, meta, config)
+            errors.extend(extra_errors)
+            result["statistics"].update(extra_stats)
         # Read every regular file to catch incomplete/unreadable artifacts without Kit.
         for file in path.rglob("*"):
             if file.is_file():

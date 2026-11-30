@@ -1,0 +1,36 @@
+{
+  "isaaclab_release": "v3.0.0",
+  "isaaclab_commit": "e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4",
+  "python": "3.12.12",
+  "torch": "2.11.0+cu128",
+  "torchvision": "0.26.0+cu128",
+  "newton": "1.6.1",
+  "mujoco": "3.12.0",
+  "mujoco-warp": "3.12.0",
+  "warp-lang": "1.17.0",
+  "newton-usd-schemas": "0.5.0",
+  "usd-exchange": "3.0.1",
+  "source_packages": [
+    "isaaclab",
+    "isaaclab_newton",
+    "isaaclab_contrib",
+    "isaaclab_ov",
+    "isaaclab_physx"
+  ],
+  "configuration": {
+    "physics": "newton_mjwarp",
+    "renderer": "newton_renderer",
+    "visualizer": "none"
+  },
+  "torch_index": "https://download.pytorch.org/whl/cu128",
+  "driver_tested": "570.172.08",
+  "source_package_version_note": "isaaclab 28.0.0 and isaaclab-newton 9.1.4 are internal package versions, not the release tag",
+  "runtime_requirements_excluded": [
+    "Isaac Sim",
+    "Kit",
+    "PhysX runtime",
+    "OVRTX",
+    "RTX hardware",
+    "ROS 2"
+  ]
+}

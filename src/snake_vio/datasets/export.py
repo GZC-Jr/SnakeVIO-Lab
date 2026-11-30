@@ -35,8 +35,9 @@ def export_dataset(source, repeat, dataset_id, task_root):
     for name in ("stereo.yaml", "imu.yaml"):
         if not calibration_equal(load_yaml(source / "calibration" / name), load_yaml(repeat / "calibration" / name)):
             raise ValueError("Repeated capture calibration differs")
-    for name in ("usd_sha256", "urdf_sha256", "versions", "dof_names", "body_paths", "seed"):
-        if load_yaml(source / "metadata.yaml")[name] != load_yaml(repeat / "metadata.yaml")[name]:
+    source_metadata, repeat_metadata = (load_yaml(path / "metadata.yaml") for path in (source, repeat))
+    for name in ("usd_sha256", "urdf_sha256", "versions", "dof_names", "body_paths", "seed", "backend"):
+        if source_metadata.get(name) != repeat_metadata.get(name):
             raise ValueError(f"Repeated capture provenance differs: {name}")
     destination = inside(WORKSPACE / "data/datasets" / dataset_id)
     if destination.exists():
@@ -60,7 +61,7 @@ def export_dataset(source, repeat, dataset_id, task_root):
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(block)
             hashes[str(file.relative_to(staging))] = digest.hexdigest()
-    write_yaml(staging / "dataset_manifest.yaml", {"schema_version": 1, "dataset_id": dataset_id,
+    write_yaml(staging / "dataset_manifest.yaml", {"schema_version": source_metadata.get("schema_version", 1), "dataset_id": dataset_id,
                "frozen": True, "created_utc": datetime.now(timezone.utc).isoformat(),
                "sequences": ["S01"], "source_rollout_id": source.name, "repeat_rollout_id": repeat.name,
                "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})

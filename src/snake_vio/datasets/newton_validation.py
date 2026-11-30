@@ -1,0 +1,133 @@
+"""Extra version-2 Newton evidence checks; no simulation SDK imports."""
+import csv
+import hashlib
+import json
+from pathlib import Path
+import numpy as np
+from snake_vio.common.geometry import pose_matrix
+from snake_vio.common.io import load_yaml
+from snake_vio.recording.schedule import Schedule
+
+
+def validate_newton_evidence(path, meta, config):
+    errors, stats = [], {}
+    def require(value, message):
+        if not value:
+            errors.append(message)
+    def read(relative):
+        with (path/relative).open(newline='') as file:
+            rows = list(csv.DictReader(file))
+        for row in rows:
+            for key,value in row.items():
+                if key not in ('camera',):
+                    require(np.isfinite(float(value)), f'Newton {relative}: nonfinite {key}')
+        return rows
+    backend = json.loads((path/'runtime_backend.json').read_text())
+    require(backend['solver']=='SolverMuJoCo' and backend['use_mujoco_cpu'] is False and
+            backend['solver_device']=='cuda:0' and backend['renderer']=='NewtonWarpRenderer', 'Newton backend evidence disagrees')
+    require(not backend['loaded_kit_modules'] and not backend['loaded_optix_rtcore_libraries'], 'Kit/RTX runtime was loaded')
+    process = json.loads((path/'process.json').read_text())
+    require(process['exit_code']==0, 'Newton process did not exit successfully')
+    environment = json.loads((path/'provenance/environment/manifest.json').read_text())
+    require(environment['isaaclab_release']=='v3.0.0' and environment['isaaclab_commit']=='e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4', 'Incorrect pinned Isaac Lab version')
+    require(environment['configuration']=={'physics':'newton_mjwarp','renderer':'newton_renderer','visualizer':'none'}, 'Incorrect platform selection')
+    require((path/environment['third_party_source_archive']).is_file(), 'Missing archived SDK source')
+    require(environment['versions']==meta['versions'], 'Dependency versions differ across metadata')
+    model = json.loads((path/'newton_model.json').read_text())
+    require(model['fixed_base'] is True, 'Actual base was not constrained')
+    require(model['dof_names']==meta['dof_names'] and model['body_paths']==meta['body_paths'], 'Actual model mappings differ')
+    require(np.all(np.asarray(model['body_mass_kg'])>0), 'Invalid imported mass')
+    require(np.all(np.linalg.eigvalsh(np.asarray(model['body_inertia_kg_m2']))>0), 'Invalid imported inertia')
+    require(hashlib.sha256((path/'model/source_robot.usd').read_bytes()).hexdigest()==meta['usd_sha256'], 'Archived source USD hash differs')
+    require(hashlib.sha256((path/'model/source_robot.urdf').read_bytes()).hexdigest()==meta['urdf_sha256'], 'Archived source URDF hash differs')
+    audit = json.loads((path/'model_audit.json').read_text())
+    for entry in audit['urdf']['meshes'].values():
+        require(hashlib.sha256((path/'model'/entry['relative_path']).read_bytes()).hexdigest()==entry['sha256'], 'Archived mesh hash differs')
+    projection = json.loads((path/'projection_check.json').read_text())
+    require(projection['passed'] and len(projection['cameras'])==2 and all(item['max_bbox_error_px']<=config['validation']['projection_tolerance_px'] for item in projection['cameras']), 'Geometric camera projection did not pass')
+    raw = read('imu0/raw.csv')
+    state = read('imu0/state.csv')
+    require(len(raw)==len(state), 'Native IMU state trace incomplete')
+    pose = {}
+    with (path/'groundtruth/imu_pose.csv').open(newline='') as file:
+        pose = {row['timestamp_ns']:row for row in csv.DictReader(file)}
+    schedule = Schedule(config['simulation']['physics_hz'],meta['requested_hz'],config['duration_s'],physics_dt_s=meta['actual_physics_dt_s'])
+    expected_steps = [meta['simulation_origin_physics_step']+step for step in schedule.sample_steps('imu')]
+    require([int(row['physics_step']) for row in raw]==expected_steps, 'IMU source-step/latency mismatch')
+    require([int(row['native_refresh_id']) for row in raw]==list(range(1,len(raw)+1)), 'Missing/duplicated explicit native IMU refresh')
+    gyro_errors,force_errors = [],[]
+    head_com = np.asarray(model['body_com_m'])[model['native_body_labels'].index(meta['imu_parent_body'])]
+    T_head_imu = np.asarray(load_yaml(path/'calibration/imu.yaml')['T_head_imu0'])
+    r_I = T_head_imu[:3,:3].T @ (T_head_imu[:3,3]-head_com)
+    gravity = np.asarray(config['simulation']['gravity_world_m_s2'])
+    for measurement, trace in zip(raw,state):
+        require(measurement['timestamp_ns']==trace['timestamp_ns'] and measurement['physics_step']==trace['physics_step'], 'IMU/state sample association differs')
+        gt = pose[measurement['timestamp_ns']]
+        rotation = pose_matrix([float(gt[k]) for k in ('px','py','pz')],[float(gt[k]) for k in ('qx','qy','qz','qw')])[:3,:3]
+        omega = np.array([float(trace[f'omega_w_{a}']) for a in 'xyz'])
+        a_com = np.array([float(trace[f'a_com_w_{a}']) for a in 'xyz'])
+        alpha = np.array([float(trace[f'alpha_w_{a}']) for a in 'xyz'])
+        r_W = rotation @ r_I
+        expected_gyro = rotation.T @ omega
+        expected_force = rotation.T @ (a_com-gravity+np.cross(alpha,r_W)+np.cross(omega,np.cross(omega,r_W)))
+        gyro_errors.append(np.linalg.norm(expected_gyro-[float(measurement[k]) for k in ('wx','wy','wz')]))
+        force_errors.append(np.linalg.norm(expected_force-[float(measurement[k]) for k in ('ax','ay','az')]))
+    max_gyro,max_force = max(gyro_errors,default=0.),max(force_errors,default=0.)
+    require(max_gyro<=config['validation']['max_native_gyro_state_error_rad_s'], 'Native gyro differs from actual solver angular velocity')
+    require(max_force<=config['validation']['max_native_force_state_error_m_s2'], 'Native specific force differs from actual offset solver state')
+    traces = read('sampling/camera_trace.csv')
+    require(len(traces)==2*schedule.count('camera'), 'Incomplete render-call trace')
+    expected_camera_steps = [meta['simulation_origin_physics_step']+step for step in schedule.sample_steps('camera')]
+    for eye in ('cam0','cam1'):
+        subset = [row for row in traces if row['camera']==eye]
+        with (path/eye/'data.csv').open(newline='') as file:
+            frames = list(csv.DictReader(file))
+        require([int(row['physics_step']) for row in subset]==expected_camera_steps, f'{eye}: render state steps differ')
+        require([(row['timestamp_ns'],row['sdk_frame']) for row in subset]==[(row['timestamp_ns'],row['rendering_frame']) for row in frames], f'{eye}: render trace/frame association differs')
+    require(len({int(row['render_call_id']) for row in traces})==len(traces), 'Render call IDs are duplicated')
+    require(all(traces[i]['physics_step']==traces[i+1]['physics_step'] and traces[i]['solver_time_s']==traces[i+1]['solver_time_s'] for i in range(0,len(traces),2)), 'Stereo rendered from different solver states')
+    # Reconstruct the native accumulated float32 clock, independently of recorded timestamps.
+    native_time = np.asarray(meta['solver_clock_origin_s'],dtype=meta['solver_clock_dtype'])
+    dt = np.asarray(meta['actual_physics_dt_s'],dtype=meta['solver_clock_dtype'])
+    native_clocks = {}
+    for step in range(1,schedule.steps+1):
+        native_time = np.asarray(native_time+dt,dtype=meta['solver_clock_dtype'])
+        native_clocks[meta['simulation_origin_physics_step']+step]=float(native_time)
+    clock_error = max((abs(float(row['solver_time_s'])-native_clocks[int(row['physics_step'])]) for row in [*raw,*traces]),default=0.)
+    require(clock_error<=config['validation']['solver_clock_tolerance_s'], 'Native solver clock is inconsistent with sample state steps')
+    imu_cal = load_yaml(path/'calibration/imu.yaml')
+    require(imu_cal['native_timestamp_available'] is False and imu_cal['raw_orientation_available'] is False, 'Unsupported claim about native IMU fields')
+    require(imu_cal['delivery_latency_physics_steps']==0 and all(value==0 for value in meta['sample_phase_steps'].values()), 'Old backend phase leaked into Newton configuration')
+    stats.update(native_gyro_state_max_error_rad_s=float(max_gyro),native_specific_force_state_max_error_m_s2=float(max_force),
+        solver_clock_recurrence_max_error_s=clock_error,solver_clock_accumulation_drift_s=meta['solver_clock_accumulation_drift_s'],
+        projection_max_error_px=max(item['max_bbox_error_px'] for item in projection['cameras']),
+        render_call_count=len(traces),native_imu_refresh_count=len(raw))
+    if config['motion']['mode'] != 'position_drive':
+        from PIL import Image
+        from scipy.spatial.transform import Rotation
+        rotations = Rotation.from_quat([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in pose.values()])
+        motion = float((rotations[0].inv()*rotations).magnitude().max())
+        require(motion>=config['validation']['min_sensor_rotation_motion_rad'], 'Actual IMU pose did not move sufficiently')
+        image_change = []
+        for eye in ('cam0','cam1'):
+            with (path/eye/'data.csv').open(newline='') as file:
+                rows = list(csv.DictReader(file))
+            first = np.asarray(Image.open(path/eye/rows[0]['filename']),dtype=np.int16)
+            largest = 0.
+            for row in rows[1:]:
+                pixels = np.asarray(Image.open(path/eye/row['filename']),dtype=np.int16)
+                largest = max(largest,float(np.abs(pixels-first).mean()))
+            image_change.append(largest)
+        require(min(image_change)>=config['validation']['min_temporal_rgb_mean_abs_difference'], 'Moving sensor images did not change')
+        stats.update(actual_sensor_rotation_span_rad=motion,temporal_rgb_max_mean_abs_difference=image_change)
+        times=np.array([int(row['timestamp_ns'])/1.e9 for row in pose.values()])
+        positions=np.array([[float(row[k]) for k in ('px','py','pz')] for row in pose.values()])
+        acceleration=np.gradient(np.gradient(positions,times,axis=0,edge_order=2),times,axis=0,edge_order=2)
+        force_fd=rotations.inv().apply(acceleration-gravity)
+        force_native=np.array([[float(row[k]) for k in ('ax','ay','az')] for row in raw])
+        force_fd_rmse=float(np.sqrt(np.mean((force_fd[2:-2]-force_native[2:-2])**2)))
+        stats['force_pose_fd_rmse_m_s2_excluding_two_endpoints']=force_fd_rmse
+        if 'max_force_pose_fd_rmse_m_s2' in config['validation']:
+            require(force_fd_rmse<=config['validation']['max_force_pose_fd_rmse_m_s2'],
+                    'Native accelerometer differs from actual IMU position finite differences')
+    return errors,stats

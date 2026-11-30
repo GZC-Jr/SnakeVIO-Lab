@@ -1,0 +1,36 @@
+name: local_newton_room
+online_assets: false
+dome_intensity: 900.0
+wall_x_m: 2.0
+checker_tile_m: 0.15
+checker_y_extent_m: 3.0
+checker_z_extent_m: 2.1
+floor_size_m:
+- 8.0
+- 8.0
+- 0.05
+cubes:
+- position:
+  - 0.85
+  - 0.3
+  - 0.55
+  scale:
+  - 0.18
+  - 0.18
+  - 0.18
+  color:
+  - 0.8
+  - 0.06
+  - 0.03
+- position:
+  - 1.2
+  - -0.35
+  - 0.7
+  scale:
+  - 0.2
+  - 0.3
+  - 0.35
+  color:
+  - 0.03
+  - 0.15
+  - 0.8
