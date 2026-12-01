@@ -1,0 +1,4 @@
+extends: pitch_ground.yaml
+deterministic_mode: not_guaranteed
+solver:
+  disable_sensors: false

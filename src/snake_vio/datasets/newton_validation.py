@@ -7,6 +7,7 @@ import numpy as np
 from snake_vio.common.geometry import pose_matrix
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.schedule import Schedule
+from snake_vio.recording.capture_contract import is_ground_capture
 
 
 def validate_newton_evidence(path, meta, config):
@@ -44,7 +45,12 @@ def validate_newton_evidence(path, meta, config):
                 'Native SensorIMU implementation source hash differs')
     model = json.loads((path/'newton_model.json').read_text())
     carrier = config['robot'].get('carrier')
-    if not carrier:
+    ground = is_ground_capture(config)
+    if ground:
+        require(not carrier and config['robot'].get('free_root') is True and model['fixed_base'] is False
+                and meta['base_constraint']==model['base_constraint']==config['robot']['base_constraint']==
+                'free_floating_no_root_drives', 'USD v2 actual root is not free')
+    elif not carrier:
         require(meta['base_constraint']=='fixed_joint_to_world' and model['fixed_base'] is True, 'Actual base was not constrained')
     else:
         require(meta['sequence_id'] in ('S02','S03') and meta['sequence_id']==config['sequence_id'] and meta['synthetic_motion'] is True and
@@ -150,18 +156,26 @@ def validate_newton_evidence(path, meta, config):
                             'compatibility_layer': 'newton_acceleration_export.py'}
         require(all(Path(sources[name]['path']).name == filename for name, filename in expected_sources.items()),
                 'Integration acceleration source points to a wrapper instead of native implementation')
-        require(export.get('evidence_schema_version') == (3 if carrier else 2), 'Unsupported integration acceleration evidence schema')
+        require(export.get('evidence_schema_version') == (4 if ground else 3 if carrier else 2), 'Unsupported integration acceleration evidence schema')
         mapping = export.get('dof_mapping', {})
         names = meta['public_dof_names'] if carrier else meta['dof_names']
         public_to_mjc = mapping.get('public_to_mjc_dof', [])
         public_to_newton = mapping.get('public_to_newton_dof', [])
         mjc_to_newton = mapping.get('mjc_to_newton_dof', [[]])
+        full_dofs = len(names) + (6 if ground else 0)
         require(mapping.get('public_dof_names') == names
-                and sorted(public_to_mjc) == list(range(len(names)))
+                and len(public_to_mjc) == len(names) and len(set(public_to_mjc)) == len(names)
+                and all(0 <= i < full_dofs for i in public_to_mjc)
+                and (ground or sorted(public_to_mjc) == list(range(len(names))))
                 and len(public_to_newton) == len(names) and len(set(public_to_newton)) == len(names)
-                and len(mjc_to_newton) == 1 and len(mjc_to_newton[0]) == len(names)
+                and len(mjc_to_newton) == 1 and len(mjc_to_newton[0]) == full_dofs
                 and [mjc_to_newton[0][i] for i in public_to_mjc] == public_to_newton,
                 'Integration acceleration DOF mapping differs')
+        if ground:
+            require(mapping.get('mjc_qpos_shape') == [1, 20]
+                    and mapping.get('mjc_qvel_shape') == [1, 19]
+                    and sorted(mjc_to_newton[0]) == list(range(19)),
+                    'USD v2 free-root quaternion/tangent coordinate layout differs')
         model_dofs = {Path(label).name: model['joint_dof_start'][i]
                       for i, label in enumerate(model['native_joint_labels']) if model['joint_types'][i] in (0,1)}
         require(public_to_newton == [model_dofs[name] for name in names],
@@ -227,8 +241,13 @@ def validate_newton_evidence(path, meta, config):
         stats['force_pose_fd_rmse_m_s2_excluding_two_endpoints']=force_fd_rmse
         # All Newton motion captures must pass this gate; legacy configs that
         # omitted the key retain the previously declared strict 0.01 bound.
-        require(force_fd_rmse<=config['validation'].get('max_force_pose_fd_rmse_m_s2', 0.01),
-                'Native accelerometer differs from actual IMU position finite differences')
+        if ground:
+            stats['force_pose_fd_acceptance_role'] = (
+                'Diagnostic only: 200 Hz pose differentiation has a 100 Hz Nyquist limit and aliases contact impulses; '
+                'native IMU/state identity and full physics-rate acceleration integration are mandatory gates')
+        else:
+            require(force_fd_rmse<=config['validation'].get('max_force_pose_fd_rmse_m_s2', 0.01),
+                    'Native accelerometer differs from actual IMU position finite differences')
     if carrier:
         from snake_vio.datasets.s02_validation import validate_carrier
         more_errors,more_stats=validate_carrier(path,meta,config,model,schedule)
@@ -237,6 +256,11 @@ def validate_newton_evidence(path, meta, config):
     if meta['sequence_id']=='S03':
         from snake_vio.datasets.s03_validation import validate_s03
         more_errors,more_stats=validate_s03(path,meta,config,model,schedule)
+        errors.extend(more_errors)
+        stats.update(more_stats)
+    if ground:
+        from snake_vio.datasets.ground_validation import validate_ground_evidence
+        more_errors, more_stats = validate_ground_evidence(path, meta, config, model, schedule)
         errors.extend(more_errors)
         stats.update(more_stats)
     return errors,stats

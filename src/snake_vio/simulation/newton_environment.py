@@ -43,10 +43,11 @@ def environment(output):
     subprocess.run(['git', '-C', str(source), 'archive', '--format=tar.gz', '--output=' + str(archive), 'HEAD'], check=True)
     gpu_csv = subprocess.check_output(['nvidia-smi', '--query-gpu=index,uuid,name,driver_version,memory.total,memory.used,utilization.gpu', '--format=csv'], text=True)
     (target / 'gpu.csv').write_text(gpu_csv)
-    mapping = [line.strip() for line in gpu_csv.splitlines()[1:] if os.environ['CUDA_VISIBLE_DEVICES'] in line]
-    if not mapping:
-        # Numeric physical IDs are also supported, but UUID selection is preferred.
-        mapping = [line.strip() for line in gpu_csv.splitlines()[1:] if line.split(',')[0].strip() == os.environ['CUDA_VISIBLE_DEVICES']]
+    selection = os.environ['CUDA_VISIBLE_DEVICES']
+    # Match fields, not substrings: a numeric index can occur in every UUID,
+    # memory usage or driver version and must not select those other rows.
+    mapping = [line.strip() for line in gpu_csv.splitlines()[1:]
+               if selection in [field.strip() for field in line.split(',')[:2]]]
     if len(mapping) != 1:
         raise RuntimeError('Select exactly one GPU by physical index or full UUID')
     info = {'isaaclab_release': 'v3.0.0', 'isaaclab_commit': actual_commit,

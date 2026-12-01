@@ -3,8 +3,33 @@
 Cycle boundaries exclude both startup and shutdown envelopes. The reference
 direction is fixed before the experiment, never fitted to the resulting path.
 """
+from copy import deepcopy
+
 import numpy as np
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
+
+
+def _cycle_boundaries(time, motion, duration_s, thresholds, analysis_window_s=None):
+    """Use declared windows directly; only default windows discard envelopes."""
+    frequency = float(motion['gait']['frequency_hz'])
+    if not np.isfinite(frequency) or frequency <= 0:
+        raise ValueError('Locomotion cycle metrics require positive frequency')
+    if analysis_window_s is None:
+        envelope = motion['envelope']
+        start = envelope['rest_s'] + envelope['ramp_s']
+        stop = duration_s - start
+        start += thresholds.get('discard_initial_cycles', 0)/frequency
+    else:
+        window = np.asarray(analysis_window_s, dtype=float)
+        if (window.shape != (2,) or not np.isfinite(window).all()
+                or not 0 <= window[0] < window[1] <= duration_s):
+            raise ValueError('analysis_window_s must be a finite interval inside the duration')
+        start, stop = window
+    count = max(0, int(np.floor((stop-start)*frequency + 1e-8)))
+    boundaries = start + np.arange(count+1)/frequency
+    covered = (count >= thresholds['min_complete_cycles'] and boundaries[0] >= time[0]
+               and boundaries[-1] <= time[-1]+1e-8)
+    return boundaries, covered
 
 
 def contact_observations(geom_body, pairs, distances, forces, positions, centers, velocity):
@@ -26,7 +51,7 @@ def contact_observations(geom_body, pairs, distances, forces, positions, centers
     return load, slip
 
 
-def locomotion_metrics(states, motion, duration_s, thresholds):
+def locomotion_metrics(states, motion, duration_s, thresholds, *, analysis_window_s=None):
     time = np.asarray(states['time_s'])
     com = np.asarray(states['com_world_m'])
     if len(time) < 2 or not np.all(np.diff(time) > 0):
@@ -36,16 +61,9 @@ def locomotion_metrics(states, motion, duration_s, thresholds):
         raise ValueError('A finite nonzero fixed world XY direction is required')
     direction /= np.linalg.norm(direction)
     lateral = np.array([-direction[1], direction[0]])
-    frequency = motion['gait']['frequency_hz']
-    if frequency <= 0:
-        raise ValueError('Locomotion cycle metrics require positive frequency')
-    envelope = motion['envelope']
-    start = envelope['rest_s'] + envelope['ramp_s']
-    stop = duration_s - start
-    start += thresholds.get('discard_initial_cycles', 0)/frequency
-    count = max(0, int(np.floor((stop-start)*frequency + 1e-8)))
-    boundaries = start + np.arange(count+1)/frequency
-    if count < thresholds['min_complete_cycles'] or boundaries[0] < time[0] or boundaries[-1] > time[-1]+1e-8:
+    boundaries, covered = _cycle_boundaries(time, motion, duration_s, thresholds, analysis_window_s)
+    count = len(boundaries)-1
+    if not covered:
         return {'passed': False, 'errors': ['Insufficient complete steady-state cycles'],
                 'complete_cycles': count, 'direction_world_xy': direction.tolist()}
     points = np.column_stack([np.interp(boundaries, time, com[:, i]) for i in range(2)])
@@ -93,7 +111,7 @@ def locomotion_metrics(states, motion, duration_s, thresholds):
         result['max_penetration_m'] = float(np.max(states['max_penetration_m']))
         if result['max_penetration_m'] > thresholds['max_penetration_m']:
             errors.append('Excessive collision penetration')
-    if 'body_ground_normal_force_n' in states:
+    if {'body_ground_normal_force_n', 'body_contact_slip_m_s'}.issubset(states):
         load = states['body_ground_normal_force_n'][steady]
         slip = states['body_contact_slip_m_s'][steady]
         result['load_weighted_contact_slip_m_s'] = float(np.sum(load*slip)/max(np.sum(load), 1e-12))
@@ -107,7 +125,348 @@ def locomotion_metrics(states, motion, duration_s, thresholds):
     return result
 
 
-def steering_metrics(states, motion, duration_s, thresholds, *, joint_names):
+def _schedule_safety(states, thresholds):
+    """Apply declared contact/actuator limits to all supplied stage samples."""
+    errors, result = [], {}
+    result['joint_tracking_max_error_rad'] = float(np.max(np.abs(
+        states['joint_position_rad']-states['joint_target_rad'])))
+    if result['joint_tracking_max_error_rad'] > thresholds['max_joint_tracking_error_rad']:
+        errors.append('Actual joint tracking exceeds tolerance')
+    for field, threshold in (('max_penetration_m', 'max_penetration_m'),
+                             ('joint_effort_nm', 'max_joint_effort_nm'),
+                             ('joint_velocity_rad_s', 'max_joint_velocity_rad_s')):
+        if threshold not in thresholds:
+            continue
+        if field not in states:
+            errors.append(f'Missing safety evidence: {field}')
+        else:
+            result[field] = float(np.max(np.abs(states[field])))
+            if result[field] > thresholds[threshold]:
+                errors.append(f'Safety threshold exceeded: {threshold}')
+    for field in ('external_applied_force_max', 'solver_overflow'):
+        if field not in states:
+            errors.append(f'Missing safety evidence: {field}')
+        else:
+            result[field] = float(np.max(np.abs(states[field])))
+            if result[field] != 0:
+                errors.append(f'Nonzero safety diagnostic: {field}')
+    if 'ground_contact_count' not in states:
+        errors.append('Missing safety evidence: ground_contact_count')
+    else:
+        result['ground_contact_fraction'] = float(np.mean(states['ground_contact_count'] > 0))
+        if result['ground_contact_fraction'] < thresholds['min_ground_contact_fraction']:
+            errors.append('Insufficient measured ground contact')
+    if 'max_contact_slip_m_s' in thresholds:
+        if not {'body_ground_normal_force_n', 'body_contact_slip_m_s'}.issubset(states):
+            errors.append('Missing safety evidence: contact load/slip')
+        else:
+            load, slip = states['body_ground_normal_force_n'], states['body_contact_slip_m_s']
+            if load.shape != slip.shape or load.ndim != 2 or np.any(load < 0) or np.any(slip < 0):
+                raise ValueError('Contact load and slip must be matching nonnegative sample/body arrays')
+            if load.sum() <= 0:
+                errors.append('No positive contact load for slip evaluation')
+            else:
+                result['load_weighted_contact_slip_m_s'] = float(np.sum(load*slip)/load.sum())
+                if result['load_weighted_contact_slip_m_s'] > thresholds['max_contact_slip_m_s']:
+                    errors.append('Excessive load-weighted contact slip')
+    result.update(passed=not errors, errors=errors)
+    return result
+
+
+def _schedule_reference(stage, arrays, locks, *, first):
+    """Verify a fixed direction or a causally recorded stage-start lock."""
+    declared = stage['reference']
+    rule = declared.get('rule')
+    result = {'rule': rule}
+    if rule == 'world_fixed':
+        direction = np.asarray(declared.get('direction_world_xy'), dtype=float)
+        if direction.shape != (2,) or not np.isfinite(direction).all() or np.linalg.norm(direction) == 0:
+            raise ValueError('world_fixed requires a finite nonzero direction_world_xy')
+        direction = direction/np.linalg.norm(direction)
+        if first and not np.allclose(direction, [1., 0.], atol=1e-12, rtol=0):
+            raise ValueError('The first straight stage must use fixed world +X')
+        result.update(direction_world_xy=direction.tolist(), passed=True, errors=[])
+        return result
+    if first or rule != 'stage_start_head_x':
+        raise ValueError('Straight reference must be world_fixed or stage_start_head_x')
+    lock = locks.get(stage['id'])
+    if lock is None:
+        return dict(result, passed=False, errors=['Missing runtime stage-start direction lock'])
+    errors = []
+    if lock.get('source') != 'runtime_stage_start_head_x' or lock.get('locked_before_control') is not True:
+        errors.append('Direction lock lacks a causal runtime stage-start declaration')
+    stamp, tick = lock.get('time_s'), lock.get('physics_dt_s')
+    if (stamp is None or tick is None or not np.isfinite([stamp, tick]).all() or tick <= 0):
+        return dict(result, passed=False, errors=errors+['Direction lock requires finite time_s and positive physics_dt_s'])
+    # Runtime observes the preceding actual state before commanding the new stage.
+    if not stage['start_s']-tick-1e-7 <= stamp <= stage['start_s']+1e-7:
+        errors.append('Direction was not locked within the preceding physics tick at stage start')
+    if 'source_state_time_s' in lock and not np.isclose(lock['source_state_time_s'], stamp, atol=1e-7, rtol=0):
+        errors.append('Direction lock and source state timestamps differ')
+    direction = np.asarray(lock.get('direction_world_xy'), dtype=float)
+    if direction.shape != (2,) or not np.isfinite(direction).all() or np.linalg.norm(direction) == 0:
+        return dict(result, passed=False, errors=errors+['Invalid recorded direction lock'])
+    direction = direction/np.linalg.norm(direction)
+    time = arrays['time_s']
+    if not time[0] <= stamp <= time[-1]:
+        return dict(result, passed=False, errors=errors+['Direction lock timestamp lacks recorded pose coverage'])
+    right = min(max(int(np.searchsorted(time, stamp, side='right')), 1), len(time)-1)
+    left = right-1
+    spacing = float(time[right]-time[left])
+    if tick > spacing+1e-7:
+        errors.append('Recorded physics tick exceeds the state sampling interval')
+    rotations = Rotation.from_quat(arrays['head_pose_xyzw'][left:right+1, 3:])
+    predicted_axis = Slerp(time[left:right+1], rotations)([stamp]).apply([1., 0., 0.])[0]
+    horizontal = float(np.linalg.norm(predicted_axis[:2]))
+    if horizontal < .2:
+        errors.append('Head forward axis is too vertical for a stage-start lock')
+    predicted = predicted_axis[:2]/max(horizontal, 1e-12)
+    angle = float(abs(np.arctan2(direction[0]*predicted[1]-direction[1]*predicted[0], direction@predicted)))
+    angular_speed = float((rotations[0].inv()*rotations[1]).magnitude()/spacing)
+    tolerance = max(1e-4, angular_speed*(spacing+tick)/max(horizontal, .2))
+    if angle > tolerance:
+        errors.append('Recorded direction differs from the measured stage-start head axis')
+    result.update(direction_world_xy=direction.tolist(), lock_time_s=float(stamp),
+                  physics_dt_s=float(tick), state_bracket_s=time[left:right+1].tolist(),
+                  state_sample_interval_s=spacing, verification_angle_error_rad=angle,
+                  verification_angle_tolerance_rad=tolerance,
+                  direction_source='Recorded runtime lock; never fitted to the subsequent path',
+                  passed=not errors, errors=errors)
+    return result
+
+
+def _stop_metrics(states, analysis_window_s, thresholds):
+    """Check actual motion throughout the declared terminal interval."""
+    time = states['time_s']
+    left, right = analysis_window_s
+    if left < time[0] or right > time[-1]+1e-7:
+        return {'passed': False, 'errors': ['Stop window lacks measured state coverage']}
+    interior = (time > left) & (time < right)
+    samples = np.r_[left, time[interior], right]
+    points = np.column_stack([np.interp(samples, time, states['com_world_m'][:, i]) for i in range(3)])
+    # Segment velocity exposes periodic motion even if the final net displacement is zero.
+    velocity = np.diff(points, axis=0)/np.diff(samples)[:, None]
+    axis = Rotation.from_quat(states['head_pose_xyzw'][:, 3:]).apply([1., 0., 0.])
+    heading = np.unwrap(np.arctan2(axis[:, 1], axis[:, 0]))
+    yaw = np.interp(samples, time, heading)
+    peak_speed = float(np.max(np.linalg.norm(velocity[:, :2], axis=1)))
+    excursion = float(np.rad2deg(np.max(np.abs(yaw-yaw[0]))))
+    rate = float(np.rad2deg(np.max(np.abs(np.diff(yaw)/np.diff(samples)))))
+    selected = (time >= left) & (time <= right+1e-7)
+    safety = _schedule_safety({key: value[selected] for key, value in states.items()}, thresholds)
+    errors = list(safety['errors'])
+    if peak_speed > thresholds['max_com_speed_m_s']:
+        errors.append('Stop COM speed exceeds tolerance')
+    if excursion > thresholds['max_heading_drift_deg']:
+        errors.append('Stop heading excursion exceeds tolerance')
+    if 'max_heading_rate_deg_s' in thresholds and rate > thresholds['max_heading_rate_deg_s']:
+        errors.append('Stop heading rate exceeds tolerance')
+    return {'analysis_window_s': [float(left), float(right)],
+            'com_speed_max_m_s': peak_speed,
+            'com_speed_3d_max_m_s': float(np.max(np.linalg.norm(velocity, axis=1))),
+            'com_net_xy_displacement_m': float(np.linalg.norm(points[-1, :2]-points[0, :2])),
+            'heading_drift_deg': float(np.rad2deg(yaw[-1]-yaw[0])),
+            'heading_excursion_max_deg': excursion, 'heading_rate_max_deg_s': rate,
+            'speed_source': 'Actual COM consecutive-sample XY displacement / simulation-time interval; boundary positions interpolated',
+            'safety': safety, 'acceptance_thresholds': dict(thresholds),
+            'passed': not errors, 'errors': errors}
+
+
+def command_schedule_metrics(states, motion, duration_s, thresholds, *, joint_names, reference_locks=None):
+    """Validate a predeclared >=60 s straight/left/straight/right/stop sequence.
+
+    ``motion.command_schedule`` is five contiguous dictionaries with ``id``,
+    ``type``, ``start_s``, ``end_s``, absolute ``analysis_window_s``, and
+    ``reference``. Turn stages add ``yaw_bias_rad`` and use reference rule
+    ``body_forward``. Their complete yaw group comes from the existing
+    ``gait.yaw_steering.joint_direction_sign``; no new joint mapping is accepted.
+    Threshold dictionaries are ``straight``, ``turn``, ``stop``. Straight uses
+    original locomotion limits plus the turn actuator/contact safety limits.
+    An explicit analysis window has already excluded transitions, so envelope
+    and discarded-cycle offsets are not applied again. Returned times are
+    absolute recording time.
+
+    The first straight direction must be fixed world +X. Later straight stages
+    may use ``stage_start_head_x`` only with a lock record in ``reference_locks``
+    keyed by stage id. It must have time_s, actual physics_dt_s, a recorded XY
+    direction, source='runtime_stage_start_head_x', and locked_before_control=True.
+    The lock may precede stage start by one physics tick. It is checked against
+    the surrounding actual head poses; the future COM path is never fitted.
+    Stop's declared analysis window is exactly the final second, with its own
+    actual-speed, heading-excursion, contact and tracking limits.
+    """
+    names = list(joint_names)
+    if not names or len(set(names)) != len(names):
+        raise ValueError('Actual joint_names must be nonempty and unique')
+    minimum = thresholds.get('min_duration_s', 60.)
+    if not np.isfinite([minimum, duration_s]).all() or minimum < 60 or duration_s <= 0:
+        raise ValueError('Command schedule requires a finite duration and min_duration_s >= 60')
+    stages = deepcopy(motion.get('command_schedule'))
+    if (not isinstance(stages, list) or any(not isinstance(s, dict) for s in stages)
+            or [s.get('type') for s in stages] != ['straight', 'left', 'straight', 'right', 'stop']):
+        raise ValueError('Command schedule must declare straight, left, straight, right, stop in order')
+    ids = [s.get('id') for s in stages]
+    if any(not isinstance(s, str) or not s for s in ids) or len(set(ids)) != len(ids):
+        raise ValueError('Command schedule stage ids must be nonempty and unique')
+    previous_end = 0.
+    for stage in stages:
+        if any(k not in stage for k in ('start_s', 'end_s', 'analysis_window_s', 'reference')):
+            raise ValueError('Each stage must declare timing, analysis_window_s and reference')
+        start, end = stage['start_s'], stage['end_s']
+        window = np.asarray(stage['analysis_window_s'], dtype=float)
+        if (not np.isfinite([start, end]).all() or not np.isclose(start, previous_end, atol=1e-9, rtol=0)
+                or end <= start or window.shape != (2,) or not np.isfinite(window).all()
+                or not start <= window[0] < window[1] <= end):
+            raise ValueError('Stage intervals must be contiguous with contained finite analysis windows')
+        previous_end = end
+    if not np.isclose(previous_end, duration_s, atol=1e-9, rtol=0):
+        raise ValueError('Command stages must cover the declared duration exactly')
+    if not np.allclose(stages[-1]['analysis_window_s'], [duration_s-1, duration_s], atol=1e-9, rtol=0):
+        raise ValueError('Stop analysis_window_s must be the final one second')
+    if stages[-1]['reference'].get('rule') != 'stop_window_start_head_x':
+        raise ValueError('Stop reference rule must be stop_window_start_head_x')
+    groups = {}
+    for group in ('straight', 'turn', 'stop'):
+        if group not in thresholds:
+            raise ValueError(f'Missing command schedule threshold group: {group}')
+        groups[group] = deepcopy(thresholds[group])
+        if any(not np.isscalar(v) or not np.isfinite(v) or v < 0 for v in groups[group].values()):
+            raise ValueError(f'{group} thresholds must contain finite nonnegative scalars')
+    safety_keys = ('max_joint_tracking_error_rad', 'max_penetration_m', 'max_joint_effort_nm',
+                   'max_joint_velocity_rad_s', 'min_ground_contact_fraction', 'max_contact_slip_m_s')
+    for key in safety_keys:
+        if key not in groups['turn']:
+            raise ValueError(f'Turn stages must retain safety threshold: {key}')
+    for key in ('min_complete_cycles', 'min_forward_per_cycle_m', 'min_positive_cycle_fraction',
+                'max_lateral_to_forward_ratio', 'max_heading_drift_deg',
+                'max_heading_change_per_cycle_deg', 'max_penetration_m'):
+        if key not in groups['straight']:
+            raise ValueError(f'Straight stages must retain original threshold: {key}')
+    if (groups['straight']['min_complete_cycles'] < 1
+            or groups['straight']['min_complete_cycles'] != int(groups['straight']['min_complete_cycles'])
+            or groups['straight']['min_forward_per_cycle_m'] <= 0
+            or not 0 < groups['straight']['min_positive_cycle_fraction'] <= 1):
+        raise ValueError('Straight progress thresholds require positive cycles, displacement and fraction')
+    for key in ('max_com_speed_m_s', 'max_heading_drift_deg',
+                'min_ground_contact_fraction', 'max_joint_tracking_error_rad'):
+        if key not in groups['stop']:
+            raise ValueError(f'Stop requires its own declared threshold: {key}')
+    for group in groups.values():
+        if group.get('min_ground_contact_fraction', 0) > 1:
+            raise ValueError('Ground contact fraction must be at most one')
+    signs = motion.get('gait', {}).get('yaw_steering', {}).get('joint_direction_sign')
+    if (not isinstance(signs, dict) or not signs or set(signs)-set(names)
+            or any(isinstance(v, bool) or v not in (-1, 1) for v in signs.values())):
+        raise ValueError('Command schedule needs the existing complete audited yaw steering group')
+    steering = motion['gait']['yaw_steering']
+    if steering.get('keyframes') is not None:
+        keys = steering['keyframes']
+        times = np.array([key['time_s'] for key in keys], dtype=float)
+        angles = np.array([key['angle_rad'] for key in keys], dtype=float)
+        if (len(times) < 2 or not np.isfinite(times).all() or not np.isfinite(angles).all()
+                or not np.all(np.diff(times) > 0) or times[0] > 0 or times[-1] < duration_s):
+            raise ValueError('Yaw keyframes must cover the command schedule with finite ordered times')
+        for stage in stages:
+            if stage['type'] not in ('left', 'right'):
+                continue
+            left, right = stage['analysis_window_s']
+            check_times = np.r_[left, times[(times > left) & (times < right)], right]
+            # Equal adjacent endpoint angles imply the same plateau for the
+            # controller's smooth interpolation as for this linear check.
+            if 'yaw_bias_rad' not in stage or not np.allclose(
+                    np.interp(check_times, times, angles), stage['yaw_bias_rad'], atol=1e-12, rtol=0):
+                raise ValueError('Declared turn bias must match the yaw-keyframe plateau throughout its analysis window')
+    arrays = {key: np.asarray(value) for key, value in states.items()}
+    required = ('time_s', 'com_world_m', 'head_pose_xyzw', 'joint_position_rad', 'joint_target_rad')
+    if set(required)-set(arrays):
+        raise ValueError('Command schedule lacks required measured states')
+    time = arrays['time_s']
+    if time.ndim != 1 or len(time) < 2 or not np.all(np.diff(time) > 0):
+        raise ValueError('Measured timestamps must strictly increase')
+    if any(value.ndim < 1 or len(value) != len(time) for value in arrays.values()):
+        raise ValueError('Every state array must share the recorded sample dimension')
+    for key, shape in (('com_world_m', (len(time), 3)), ('head_pose_xyzw', (len(time), 7)),
+                       ('joint_position_rad', (len(time), len(names))), ('joint_target_rad', (len(time), len(names)))):
+        if arrays[key].shape != shape:
+            raise ValueError(f'{key} does not match sample or joint order')
+    result = {'scope': 'predeclared_command_schedule', 'duration_s': float(duration_s),
+              'minimum_duration_s': float(minimum), 'declared_stages': stages,
+              'yaw_joint_names': list(signs), 'stages': [], 'acceptance_thresholds': deepcopy(thresholds)}
+    errors = []
+    if duration_s < minimum:
+        errors.append('Command schedule duration is below the predeclared minimum')
+    if time[-1] < duration_s-1e-7:
+        errors.append('Recording does not reach the declared command-schedule end')
+    if any(not np.isfinite(value).all() for value in arrays.values()):
+        return dict(result, passed=False, errors=errors+['Nonfinite measured state'])
+    if np.any(np.linalg.norm(arrays['head_pose_xyzw'][:, 3:], axis=1) < 1e-12):
+        return dict(result, passed=False, errors=errors+['Invalid measured head quaternion'])
+    timestamp_tolerance = max(1e-7, float(np.median(np.diff(time)))*.001)
+    for index, stage in enumerate(stages):
+        a, b = stage['start_s'], stage['end_s']
+        selected = (time >= a-timestamp_tolerance) & (time <= b+timestamp_tolerance)
+        entry = {'id': stage['id'], 'type': stage['type'], 'stage_window_s': [a, b],
+                 'analysis_window_s': stage['analysis_window_s']}
+        if selected.sum() < 2:
+            entry.update(passed=False, errors=['Stage lacks measured samples'])
+        else:
+            local = {key: value[selected].copy() for key, value in arrays.items()}
+            local['time_s'] -= a
+            window = np.asarray(stage['analysis_window_s'])-a
+            local_motion = deepcopy(motion)
+            stage_errors = []
+            if stage['type'] == 'straight':
+                ref = _schedule_reference(stage, arrays, reference_locks or {}, first=index == 0)
+                entry['reference'] = ref
+                stage_errors.extend(ref['errors'])
+                if ref['passed']:
+                    local_motion['locomotion_goal'] = {'direction_world_xy': ref['direction_world_xy']}
+                    metric = locomotion_metrics(local, local_motion, b-a, groups['straight'], analysis_window_s=window)
+                else:
+                    metric = {'passed': False, 'errors': []}
+                safety_thresholds = {key: groups['turn'][key] for key in safety_keys}
+                # A straight-specific gate may be stricter, never silently weaker.
+                for key in safety_keys:
+                    if key in groups['straight']:
+                        combine = max if key.startswith('min_') else min
+                        safety_thresholds[key] = combine(safety_thresholds[key], groups['straight'][key])
+                safety = _schedule_safety(local, safety_thresholds)
+                entry['safety'] = safety
+                stage_errors.extend(safety['errors'])
+            elif stage['type'] in ('left', 'right'):
+                if stage['reference'].get('rule') != 'body_forward':
+                    raise ValueError('Turn stages must declare the body_forward reference rule')
+                if 'yaw_bias_rad' not in stage:
+                    raise ValueError('Turn stage must predeclare yaw_bias_rad')
+                local_motion['steering_goal'] = {
+                    'expected_turn_sign': 1 if stage['type'] == 'left' else -1,
+                    'yaw_bias_rad': stage['yaw_bias_rad'], 'yaw_joint_names': list(signs)}
+                metric = steering_metrics(local, local_motion, b-a, groups['turn'],
+                                          joint_names=names, analysis_window_s=window)
+            else:
+                metric = _stop_metrics(local, window, groups['stop'])
+                safety_thresholds = {key: groups['turn'][key] for key in safety_keys}
+                for key in safety_keys:
+                    if key in groups['stop']:
+                        combine = max if key.startswith('min_') else min
+                        safety_thresholds[key] = combine(safety_thresholds[key], groups['stop'][key])
+                entry['safety'] = _schedule_safety(local, safety_thresholds)
+                stage_errors.extend(entry['safety']['errors'])
+            for key in ('steady_window_s', 'analysis_window_s'):
+                if key in metric:
+                    metric[key] = [float(value+a) for value in metric[key]]
+            for cycle in metric.get('cycles', []):
+                cycle['start_s'] += a
+                cycle['end_s'] += a
+            stage_errors = list(dict.fromkeys([*stage_errors, *metric['errors']]))
+            entry.update(metrics=metric, passed=not stage_errors, errors=stage_errors)
+        result['stages'].append(entry)
+        errors.extend(f"{stage['id']}: {error}" for error in entry['errors'])
+    result.update(passed=not errors, errors=errors)
+    return result
+
+
+def steering_metrics(states, motion, duration_s, thresholds, *, joint_names, analysis_window_s=None):
     """Check a declared constant-yaw turn without imposing straight-line gates.
 
     ``motion['steering_goal']`` declares ``expected_turn_sign`` (+1 is world
@@ -209,12 +568,10 @@ def steering_metrics(states, motion, duration_s, thresholds, *, joint_names):
         return dict(result, passed=False, errors=['Nonfinite measured state'])
     if not np.all(np.diff(time) > 0):
         raise ValueError('Measured timestamps must strictly increase')
-    start = envelope['rest_s']+envelope['ramp_s']+discard/frequency
-    stop = duration_s-envelope['rest_s']-envelope['ramp_s']
-    count = max(0, int(np.floor((stop-start)*frequency+1e-8)))
-    boundaries = start+np.arange(count+1)/frequency
+    boundaries, covered = _cycle_boundaries(time, motion, duration_s, thresholds, analysis_window_s)
+    count = len(boundaries)-1
     result['complete_cycles'] = count
-    if count < thresholds['min_complete_cycles'] or boundaries[0] < time[0] or boundaries[-1] > time[-1]+1e-8:
+    if not covered:
         return dict(result, passed=False, errors=['Insufficient complete steady-state cycles'])
     quaternion = arrays['head_pose_xyzw'][:, 3:]
     if np.any(np.linalg.norm(quaternion, axis=1) < 1e-12):

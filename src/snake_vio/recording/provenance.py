@@ -7,13 +7,14 @@ import platform
 import shutil
 import subprocess
 from snake_vio.common.io import CODE, WORKSPACE, write_json
+from snake_vio.recording.capture_contract import is_ground_capture
 
 
 def snapshot(output, config=None):
     output = Path(output)
     target = output / "provenance"
     target.mkdir(exist_ok=False)
-    if config and config.get('sequence_id') == 'S03':
+    if config and (config.get('sequence_id') == 'S03' or is_ground_capture(config)):
         for relative in config['runtime_inputs_sha256']:
             if relative.startswith('assets/'):
                 dest=target/'runtime_assets'/relative

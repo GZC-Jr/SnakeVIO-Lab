@@ -1,0 +1,35 @@
+extends: pitch_advance.yaml
+sequence_id: USDV2_GROUND
+purpose: Native stereo/IMU and actual free-ground USD v2 motion capture
+capture_contract_id: usd_v2_free_ground_capture_v1
+capture_stage: formal
+duration_s: 60
+record_sensors: true
+motion: configs/motion/pitch_heading.yaml
+simulation: configs/simulation/ground_capture.yaml
+validation:
+  min_image_std: 8.0
+  timestamp_tolerance_ns: 1
+  sensor_time_tolerance_s: 1.0e-06
+  quaternion_norm_tolerance: 1.0e-05
+  extrinsic_tolerance_m: 0.0001
+  extrinsic_rotation_tolerance_rad: 0.0001
+  projection_tolerance_px: 6.0
+  solver_clock_tolerance_s: 1.0e-06
+  max_native_gyro_state_error_rad_s: 2.0e-06
+  max_native_force_state_error_m_s2: 0.0002
+  max_gyro_fd_rmse_rad_s: 0.1
+  max_physics_linear_velocity_increment_error_m_s: 0.02
+  max_physics_angular_velocity_increment_error_rad_s: 0.02
+  min_temporal_rgb_mean_abs_difference: 0.1
+  min_sensor_rotation_motion_rad: 0.02
+  max_repeat_joint_error_rad: 0.005
+  max_repeat_joint_velocity_error_rad_s: 0.2
+  max_repeat_position_error_m: 0.01
+  max_repeat_rotation_error_rad: 0.03
+  max_repeat_gyro_error_rad_s: 0.2
+  max_repeat_force_error_m_s2: 2.0
+  max_repeat_rgb_mean_abs_difference: 5.0
+  max_repeat_contact_fraction_error: 0.1
+  repeat_comparison_interval: entire 60-second formal and independent repeat, including startup and shutdown
+  repeatability_claim: tolerance_based_independent_restart

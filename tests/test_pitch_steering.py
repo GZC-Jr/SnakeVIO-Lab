@@ -34,6 +34,18 @@ def scheduled_config():
     return cfg
 
 
+def test_inherited_scalar_yaw_can_be_explicitly_cleared_for_a_schedule():
+    cfg = scheduled_config()
+    cfg.yaw_steering['angle_rad'] = None
+    gait = SnakeGaitReference(list(cfg.amplitude_rad), cfg)
+    q, _, _ = gait.compute_state(7.)
+    for name in YAW_SIGNS:
+        assert q[gait.joint_names.index(name)] == pytest.approx(-.1)
+    cfg.yaw_steering['angle_rad'] = .1
+    with pytest.raises(ValueError, match='either'):
+        cfg.validate()
+
+
 def test_constant_yaw_is_uniform_in_physical_coordinates_with_native_sign_mapping():
     cfg = config()
     cfg.direction_sign['joint_10'] = -1

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Render recorded snake poses into a synchronized 2x2 video.
 
-Top: two fixed third-person cameras. Bottom: head-mounted cam0 / cam1.
-Uses archived USD visual meshes and the rollout's room/camera configuration.
-Stereo is rendered offline from GT, independently of any recorded RGB stream.
-No physics is stepped. Positions are linearly interpolated and orientations
-SLERPed from the recorded 200 Hz body poses to the common video clock.
+Top: two GT-rendered third-person cameras. Bottom: native captured cam0 / cam1.
+Native RGB keeps its original simulation timestamps, pixels and frame order;
+missing or repeated sample identities are rejected, never filled or resampled.
+Historical motion-only rollouts require explicit --stereo-source offline-gt.
+No physics is stepped. Third-person poses use linear XYZ and quaternion SLERP
+at the exact native RGB timestamps (or an explicit offline GT video clock).
 
 Run scripts/render_rollout.py --rollout /absolute/path/to/rollout.
 Outputs: four_views.mp4, four individual videos, preview.png, timestamps,
@@ -26,6 +27,7 @@ from datetime import datetime, timezone
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from snake_vio.common.io import WORKSPACE, inside, rollout_path
+from snake_vio.recording.schedule import Schedule
 
 
 def sha256(path):
@@ -59,6 +61,8 @@ def read_poses(path, body_paths):
                 current = timestamp
                 pose = np.empty((len(body_paths), 7), dtype=np.float64)
                 seen = set()
+            if row["body"] not in lookup:
+                raise ValueError(f"Unknown recorded body {row['body']}")
             body = lookup[row["body"]]
             if body in seen:
                 raise ValueError(f"Duplicate body at {timestamp}")
@@ -95,6 +99,192 @@ def sample_poses(stamps, poses, requested):
         slerp = Slerp((stamps - origin) * 1e-9, Rotation.from_quat(poses[:, body, 3:]))
         result[:, body, 3:] = slerp((requested - origin) * 1e-9).as_quat()
     return result, left, right, alpha
+
+
+def capture_clock(rollout, config):
+    """Use the archived effective solver step, including float32 quantization."""
+    import yaml
+    standard, legacy = rollout / "metadata.yaml", rollout / "gait_metadata.json"
+    path = standard if standard.is_file() else legacy
+    if not path.is_file():
+        raise ValueError("Native RGB requires archived capture clock metadata")
+    metadata = yaml.safe_load(path.read_text()) if path.suffix == ".yaml" else json.loads(path.read_text())
+    dt = metadata.get("actual_physics_dt_s", metadata.get("actual_dt_s"))
+    origin = metadata.get("simulation_origin_s", metadata.get("origin_s"))
+    origin_step = metadata.get("simulation_origin_physics_step", metadata.get("origin_step"))
+    if dt is None or origin is None or origin_step is None:
+        raise ValueError("Native RGB metadata lacks the actual simulation step and origin")
+    dt, origin = float(dt), float(origin)
+    if not math.isfinite(dt) or dt <= 0 or not math.isfinite(origin) or origin < 0:
+        raise ValueError("Invalid archived capture clock")
+    if int(origin_step) != origin_step or origin_step < 0 or abs(origin - origin_step * dt) > 1e-8:
+        raise ValueError("Archived simulation clock origin and step disagree")
+    if metadata.get("record_sensors") is False or config.get("record_sensors") is False:
+        raise ValueError("Source explicitly declares that native sensors were not recorded")
+    if metadata.get("capture_completed") is False:
+        raise ValueError("Source native capture is incomplete")
+    schedule = Schedule(config["simulation"]["physics_hz"],
+        {"camera": config["sensors"]["camera_hz"], "gt": config["simulation"]["gt_hz"]},
+        config["duration_s"], physics_dt_s=dt, phases=metadata.get("sample_phase_steps"))
+    return schedule, metadata, path, origin, int(origin_step)
+
+
+def read_native_rgb(entry, resolution):
+    """Read original RGB without resizing, recoloring or substituting a frame."""
+    from PIL import Image
+    path = Path(entry["path"])
+    with Image.open(path) as source:
+        if source.mode != "RGB" or source.size != tuple(resolution):
+            raise ValueError(f"Native RGB mode/resolution differs from capture configuration: {path}")
+        rgb = np.array(source)
+    if rgb.dtype != np.uint8 or rgb.shape != (resolution[1], resolution[0], 3):
+        raise ValueError(f"Invalid native RGB array: {path}")
+    digest = hashlib.sha256(rgb.tobytes()).hexdigest()
+    if "rgb_sha256" in entry and digest != entry["rgb_sha256"]:
+        raise ValueError(f"Native RGB changed during replay: {path}")
+    return rgb, digest
+
+
+def read_native_stereo(rollout, config, body_timestamps):
+    """Validate the complete native capture before selecting a video interval.
+
+    Equal pixel content is a diagnostic, not proof of a duplicated acquisition:
+    a stationary camera can legitimately produce identical quantized pixels.
+    Sample timestamps, paths, SDK counters and renderer traces must be unique.
+    """
+    schedule, metadata, metadata_path, origin, origin_step = capture_clock(rollout, config)
+    camera_steps = np.asarray(list(schedule.sample_steps("camera")), dtype=np.int64)
+    expected = np.asarray([schedule.timestamp_ns(step) for step in camera_steps], dtype=np.int64)
+    expected_gt = np.asarray([schedule.timestamp_ns(step) for step in schedule.sample_steps("gt")], dtype=np.int64)
+    if not np.array_equal(body_timestamps, expected_gt):
+        raise ValueError("Body GT timestamps are missing, repeated or inconsistent with the source simulation clock")
+    cameras, files, pixel_repeats = [], {"capture_metadata": metadata_path}, {}
+    all_image_identities = set()
+    for eye in range(2):
+        name = f"cam{eye}"
+        index_path = rollout / name / "data.csv"
+        if not index_path.is_file():
+            raise ValueError(f"Missing native RGB index: {index_path}; offline GT must be explicitly requested")
+        files[f"{name}_index"] = index_path
+        entries, used_paths, used_pixels = [], set(), set()
+        repeats = 0
+        with index_path.open(newline="") as stream:
+            reader = csv.DictReader(stream)
+            if not {"timestamp_ns", "filename", "rendering_frame", "rendering_time_s"}.issubset(reader.fieldnames or []):
+                raise ValueError(f"Native RGB index lacks capture identity fields: {index_path}")
+            for row in reader:
+                timestamp, sdk_frame = int(row["timestamp_ns"]), int(row["rendering_frame"])
+                rendering_time = float(row["rendering_time_s"])
+                relative = Path(row["filename"])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError(f"Native image must have a safe relative filename: {relative}")
+                camera_root = inside(rollout / name, rollout)
+                path = inside(camera_root / relative, camera_root)
+                if not path.is_file():
+                    raise ValueError(f"Missing native RGB image: {path}")
+                identity = (path.stat().st_dev, path.stat().st_ino)
+                if identity in used_paths or identity in all_image_identities:
+                    raise ValueError(f"Repeated native image file: {path}")
+                used_paths.add(identity)
+                all_image_identities.add(identity)
+                if (timestamp <= 0 or sdk_frame <= 0 or not math.isfinite(rendering_time)
+                    or (entries and (timestamp <= entries[-1]["timestamp_ns"]
+                        or sdk_frame != entries[-1]["rendering_frame"] + 1
+                        or rendering_time <= entries[-1]["rendering_time_s"]))):
+                    raise ValueError(f"Repeated, missing or nonmonotonic native sample identity: {index_path}")
+                if abs(rendering_time - origin - timestamp * 1e-9) > 1e-8:
+                    raise ValueError(f"Native image simulation time disagrees with timestamp: {index_path}")
+                entry = {"timestamp_ns": timestamp, "rendering_frame": sdk_frame,
+                    "rendering_time_s": rendering_time, "path": str(path),
+                    "relative_path": path.relative_to(rollout).as_posix(), "sha256": sha256(path)}
+                _, pixel_hash = read_native_rgb(entry, config["sensors"]["resolution"])
+                entry["rgb_sha256"] = pixel_hash
+                repeats += pixel_hash in used_pixels
+                used_pixels.add(pixel_hash)
+                entries.append(entry)
+        if not np.array_equal(np.asarray([row["timestamp_ns"] for row in entries], dtype=np.int64), expected):
+            raise ValueError(f"Native {name} timestamps/count do not match the complete source simulation schedule")
+        cameras.append(entries)
+        pixel_repeats[name] = repeats
+    for left, right in zip(*cameras):
+        if (left["timestamp_ns"] != right["timestamp_ns"] or left["rendering_frame"] != right["rendering_frame"]
+            or abs(left["rendering_time_s"] - right["rendering_time_s"]) > 1e-10):
+            raise ValueError("Native left/right sample identities disagree")
+        if Path(left["path"]).samefile(right["path"]):
+            raise ValueError("Native left/right images refer to the same file")
+    pose_path = rollout / "groundtruth/image_poses.csv"
+    if not pose_path.is_file():
+        raise ValueError("Native RGB requires actual image camera GT in groundtruth/image_poses.csv")
+    files["native_image_poses"] = pose_path
+    image_poses = np.empty((len(expected), 2, 4, 4), dtype=float)
+    with pose_path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if len(rows) != len(expected) * 2:
+        raise ValueError("Native image camera GT has missing or duplicate rows")
+    for i, (left, right) in enumerate(zip(rows[::2], rows[1::2])):
+        for eye, row in enumerate((left, right)):
+            if (row["camera"] != f"cam{eye}" or int(row["timestamp_ns"]) != expected[i]
+                or int(row["rendering_frame"]) != cameras[eye][i]["rendering_frame"]):
+                raise ValueError("Native image camera GT does not match RGB sample identity")
+            pose = np.asarray([float(row[key]) for key in ("px", "py", "pz", "qx", "qy", "qz", "qw")])
+            if not np.isfinite(pose).all() or abs(np.linalg.norm(pose[3:]) - 1) > 1e-3:
+                raise ValueError("Native image camera GT has an invalid pose")
+            image_poses[i, eye] = np.eye(4)
+            image_poses[i, eye, :3, :3] = Rotation.from_quat(pose[3:]).as_matrix()
+            image_poses[i, eye, :3, 3] = pose[:3]
+    trace_path = rollout / "sampling/camera_trace.csv"
+    trace_verified = False
+    if trace_path.is_file():
+        files["native_renderer_trace"] = trace_path
+        with trace_path.open(newline="") as stream:
+            traces = list(csv.DictReader(stream))
+        if len(traces) != 2 * len(expected):
+            raise ValueError("Native renderer trace has missing or duplicate rows")
+        call_ids, previous_solver = [], -math.inf
+        for i in range(len(expected)):
+            solver_times = []
+            for eye in range(2):
+                row = traces[2 * i + eye]
+                if (row["camera"] != f"cam{eye}" or int(row["timestamp_ns"]) != expected[i]
+                    or int(row["sdk_frame"]) != cameras[eye][i]["rendering_frame"]
+                    or int(row["physics_step"]) != origin_step + camera_steps[i]):
+                    raise ValueError("Native renderer trace does not match RGB sample identity")
+                call_ids.append(int(row["render_call_id"]))
+                solver_times.append(float(row["solver_time_s"]))
+            if (not all(math.isfinite(value) for value in solver_times)
+                or solver_times[0] != solver_times[1] or solver_times[0] <= previous_solver):
+                raise ValueError("Native renderer trace has inconsistent left/right solver clocks")
+            previous_solver = solver_times[0]
+        if call_ids[0] <= 0 or np.any(np.diff(call_ids) != 1):
+            raise ValueError("Native renderer trace repeats or skips an actual renderer call")
+        trace_verified = True
+    elif metadata_path.name == "metadata.yaml":
+        raise ValueError("Native capture metadata requires sampling/camera_trace.csv")
+    diagnostics = {"frames_per_eye": len(expected), "renderer_trace_verified": trace_verified,
+        "renderer_trace_note": "actual render calls match image identities" if trace_verified else
+            "legacy gait archive has SDK identities and image GT but no per-call renderer trace",
+        "repeated_pixel_content_per_eye": pixel_repeats,
+        "identical_stereo_pixel_pairs": sum(a["rgb_sha256"] == b["rgb_sha256"] for a, b in zip(*cameras)),
+        "duplicate_sample_identities": 0, "missing_samples": 0,
+        "actual_physics_dt_s": float(schedule.clock_dt), "simulation_origin_s": origin,
+        "first_source_timestamp_ns": int(expected[0]), "last_source_timestamp_ns": int(expected[-1]),
+        "source_simulation_duration_s": float(schedule.steps * schedule.clock_dt),
+        "nominal_capture_duration_s": config["duration_s"]}
+    return {"timestamps": expected, "nominal_times_s": camera_steps / schedule.hz,
+        "cameras": cameras, "camera_poses": image_poses, "files": files, "diagnostics": diagnostics}
+
+
+def native_frame_indices(native, fps, camera_hz, start_s=0., end_s=None):
+    if fps != camera_hz:
+        raise ValueError("Native RGB FPS must equal capture camera_hz; frame resampling is prohibited")
+    nominal = native["nominal_times_s"]
+    end = nominal[-1] if end_s is None else end_s
+    if start_s < 0 or end > nominal[-1] + 1e-9 or end <= start_s:
+        raise ValueError("Requested native interval is outside the complete capture")
+    indices = np.flatnonzero((nominal > start_s + 1e-9) & (nominal <= end + 1e-9))
+    if not len(indices):
+        raise ValueError("No native RGB frames in requested interval")
+    return indices
 
 
 def camera_quat(position, target):
@@ -248,15 +438,22 @@ class Encoder:
 
 
 def verify_video(path, width, height, fps, frames):
-    result = json.loads(subprocess.check_output([
+    probe = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,r_frame_rate,nb_read_frames,duration,codec_name",
-        "-of", "json", str(path)], text=True))["streams"][0]
+        "-show_entries", "stream=width,height,r_frame_rate,nb_read_frames,duration,codec_name:frame=best_effort_timestamp_time",
+        "-of", "json", str(path)], text=True))
+    write_json(path.with_suffix(".ffprobe.json"), probe)
+    result = probe["streams"][0]
+    pts = np.asarray([float(frame["best_effort_timestamp_time"]) for frame in probe.get("frames", [])])
     numerator, denominator = map(int, result["r_frame_rate"].split("/"))
+    result["presentation_timestamps_match_frame_clock"] = bool(len(pts) == frames and
+        np.allclose(pts, np.arange(frames) / fps, rtol=0., atol=1e-6))
+    result["ffprobe_report"] = path.with_suffix(".ffprobe.json").name
     result["passed"] = (result["width"] == width and result["height"] == height
                         and abs(numerator / denominator - fps) < 1e-6
                         and int(result["nb_read_frames"]) == frames
-                        and abs(float(result["duration"]) - frames / fps) < 1e-3)
+                        and abs(float(result["duration"]) - frames / fps) < 1e-3
+                        and result["presentation_timestamps_match_frame_clock"])
     if not result["passed"]:
         raise RuntimeError(f"Video verification failed: {path}: {result}")
     return result
@@ -267,9 +464,11 @@ def main(argv=None):
     parser.add_argument("--rollout", type=Path, required=True, help="Live or archived Newton rollout")
     parser.add_argument("--output", type=Path, help="New directory under workspace/outputs/reports")
     parser.add_argument("--task-root", type=Path, help="Runtime caches under workspace/scratch; unique by default")
-    parser.add_argument("--fps", type=int, help="Default: saved camera_hz (30 for supplied rollout)")
-    parser.add_argument("--start-s", type=float, default=0., help="Video clock origin; first frame is start+1/fps")
-    parser.add_argument("--end-s", type=float, help="Default: last recorded body timestamp")
+    parser.add_argument("--stereo-source", choices=("native", "offline-gt"), default="native",
+                        help="Default: original native RGB; historical GT rerendering must be explicit")
+    parser.add_argument("--fps", type=int, help="Default: saved camera_hz; native RGB forbids FPS changes")
+    parser.add_argument("--start-s", type=float, default=0., help="Exclude samples at/before this nominal capture time")
+    parser.add_argument("--end-s", type=float, help="Include samples through this nominal capture time; default: complete capture")
     parser.add_argument("--max-frames", type=int, help="Limit output for a rendering check")
     parser.add_argument("--egl-device", type=int, default=int(os.environ.get("MUJOCO_EGL_DEVICE_ID", "0")))
     parser.add_argument("--composite-only", action="store_true", help="Skip the four separate camera videos")
@@ -293,9 +492,6 @@ def main(argv=None):
     os.environ.update(MUJOCO_GL="egl", PYOPENGL_PLATFORM="egl", MUJOCO_EGL_DEVICE_ID=str(args.egl_device),
                       OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
     sys.dont_write_bytecode = True
-    global mujoco, Usd, UsdGeom, UsdShade, UsdPhysics
-    import mujoco
-    from pxr import Usd, UsdGeom, UsdShade, UsdPhysics
     from PIL import Image, ImageDraw, ImageFont
     import yaml
     for executable in ("ffmpeg", "ffprobe"):
@@ -316,11 +512,19 @@ def main(argv=None):
         raise ValueError("max-frames must be positive")
     body_paths = metadata["body_paths"]
     stamps, recorded = read_poses(poses_path, body_paths)
-    end = min(args.end_s if args.end_s is not None else stamps[-1] * 1e-9, stamps[-1] * 1e-9)
-    count = math.floor((end - args.start_s) * fps + 1e-6)
-    if count <= 0:
-        raise ValueError("No video frames in requested interval")
-    requested = np.rint((args.start_s + np.arange(1, count + 1) / fps) * 1e9).astype(np.int64)
+    native = None
+    if args.stereo_source == "native":
+        native = read_native_stereo(rollout, config, stamps)
+        selected = native_frame_indices(native, fps, sensors["camera_hz"], args.start_s, args.end_s)
+        requested = native["timestamps"][selected]
+        end = float(native["nominal_times_s"][selected[-1]])
+        count = len(requested)
+    else:
+        end = min(args.end_s if args.end_s is not None else stamps[-1] * 1e-9, stamps[-1] * 1e-9)
+        count = math.floor((end - args.start_s) * fps + 1e-6)
+        if count <= 0:
+            raise ValueError("No video frames in requested interval")
+        requested = np.rint((args.start_s + np.arange(1, count + 1) / fps) * 1e9).astype(np.int64)
     if requested[0] < stamps[0] or requested[-1] > stamps[-1]:
         raise ValueError("Video timestamps fall outside recorded body poses")
     # Camera bounds cover the complete selected interval, including preview runs.
@@ -331,6 +535,9 @@ def main(argv=None):
     if output == rollout or output.is_relative_to(rollout) or rollout.is_relative_to(output):
         raise ValueError("Output must be separate from source rollout")
     output.mkdir(parents=True, exist_ok=False)
+    global mujoco, Usd, UsdGeom, UsdShade, UsdPhysics
+    import mujoco
+    from pxr import Usd, UsdGeom, UsdShade, UsdPhysics
     spec = mujoco.MjSpec()
     spec.modelname = "recorded_snake_four_views"
     spec.visual.global_.offwidth = width
@@ -353,7 +560,7 @@ def main(argv=None):
     fovy = math.degrees(2 * math.atan(sensors["vertical_aperture_mm"] / (2 * sensors["focal_length_mm"])))
     fx = width * sensors["focal_length_mm"] / sensors["horizontal_aperture_mm"]
     fy = height * sensors["focal_length_mm"] / sensors["vertical_aperture_mm"]
-    if not np.isclose(fx, fy):
+    if native is None and not np.isclose(fx, fy):
         raise ValueError("This renderer requires square pixels; saved calibration has unequal fx/fy")
     for eye in range(2):
         spec.body(Path(head_path).name).add_camera(name=f"cam{eye}",
@@ -367,46 +574,76 @@ def main(argv=None):
     if len(set(mocap_ids.tolist())) != len(body_paths) or np.any(mocap_ids < 0):
         raise ValueError("Recorded bodies do not map one-to-one to rendering bodies")
     names = ["third_oblique", "third_side", "cam0", "cam1"]
-    titles = ["THIRD PERSON / OBLIQUE", "THIRD PERSON / SIDE", "STEREO / LEFT (cam0)", "STEREO / RIGHT (cam1)"]
+    stereo_label = "NATIVE RGB" if native is not None else "OFFLINE GT"
+    titles = ["GT / OBLIQUE", "GT / SIDE", f"{stereo_label} / LEFT (cam0)", f"{stereo_label} / RIGHT (cam1)"]
     band = 32
     video_size = (2 * width, 2 * (height + band))
     source_files = {name: {"path": str(path), "sha256": sha256(path)} for name, path in (
         ("body_poses", poses_path), ("config", config_path), ("body_mapping", model_path), ("visual_usd", usd_path))}
-    source_validation = None
+    if native is not None:
+        source_files.update({name: {"path": str(path), "sha256": sha256(path)}
+                             for name, path in native["files"].items()})
+        for eye, entries in enumerate(native["cameras"]):
+            source_files.update({f"cam{eye}_image_{i}": {key: entry[key] for key in ("path", "sha256", "rgb_sha256")}
+                                 for i, entry in enumerate(entries)})
+    for relative in ("gait_states.npz", "calibration/stereo.yaml", "metadata.yaml", "gait_metadata.json",
+                     "groundtruth/camera_pose.csv", "groundtruth/camera1_pose.csv"):
+        path = rollout / relative
+        if path.is_file():
+            source_files[relative] = {"path": str(path), "sha256": sha256(path)}
+    source_validations = {}
     for name in ("gait_validation.json", "validation.json"):
         path = rollout / name
         if path.is_file():
             result = json.loads(path.read_text())
-            source_validation = {"file": name, "passed": result.get("passed"), "errors": result.get("errors", [])}
-            source_files["source_validation"] = {"path": str(path), "sha256": sha256(path)}
-            break
+            source_validations[name] = {"file": name, "passed": result.get("passed"), "errors": result.get("errors", [])}
+            source_files[f"source_{name}"] = {"path": str(path), "sha256": sha256(path)}
+    source_validation = source_validations.get("validation.json", source_validations.get("gait_validation.json"))
     manifest = {"completed": False, "source_rollout": str(rollout), "inputs": source_files,
-        "source_validation": source_validation,
+        "source_validation": source_validation, "source_validations": source_validations,
         "script_sha256": sha256(Path(__file__)), "renderer": "MuJoCo OpenGL EGL; archived USD visual geometry",
         "versions": {"mujoco": mujoco.__version__, "numpy": np.__version__},
-        "source_rgb_recorded": config.get("record_sensors", True),
-        "stereo_source": "offline rendering of saved GT and configured synthetic camera calibration",
+        "source_rgb_recorded": config.get("record_sensors", True), "stereo_source": args.stereo_source,
+        "panel_sources": {name: ("original native captured RGB" if native is not None and name.startswith("cam")
+            else "offline rendering of recorded body GT") for name in names},
+        "native_rgb_validation": native["diagnostics"] if native is not None else None,
+        "native_rgb_pixel_transform": "none before lossy H.264 encoding" if native is not None else None,
+        "native_frame_duplication_or_interpolation": False if native is not None else None,
+        "camera_pose_source": "actual native image camera GT" if native is not None else "body GT and configured synthetic mount",
         "scene": config["scene"],
-        "lighting": "OpenGL key/fill and neutral gradient background; original dome lighting is not reproduced",
-        "stereo_shadows": False,
+        "lighting": "GT panels use OpenGL key/fill; native RGB keeps the original capture lighting",
+        "stereo_shadows": "original capture" if native is not None else False,
         "meshes": mesh_info, "body_order": body_paths, "robot_world_bounds": bounds,
         "third_person_cameras": observers, "stereo_calibration": sensors,
+        "stereo_calibration_note": "configured synthetic calibration; any archived native calibration snapshot is hashed in inputs",
         "stereo_intrinsic_matrix": [[fx, 0., width / 2], [0., fy, height / 2], [0., 0., 1.]],
         "layout": [["third_oblique", "third_side"], ["cam0", "cam1"]],
         "fps": fps, "frames": count, "video_size": video_size, "sensor_resolution": [width, height],
         "duration_s": count / fps, "start_s": args.start_s, "end_s": end,
+        "first_source_timestamp_ns": int(requested[0]), "last_source_timestamp_ns": int(requested[count - 1]),
         "limited_preview": count < total_count, "recorded_pose_frames": len(stamps),
-        "frame_sampling": "one shared clock; linear XYZ + quaternion SLERP between measured GT samples",
+        "frame_sampling": ("original native sample identities and timestamps; GT XYZ/SLERP evaluated at those timestamps"
+            if native is not None else "explicit offline GT clock; linear XYZ and quaternion SLERP"),
         "maximum_source_bracket_s": float(np.max(stamps[right] - stamps[left]) * 1e-9),
         "simulation_steps": 0, "egl_device": args.egl_device}
     write_json(output / "manifest.json", manifest)
     shutil.copyfile(Path(__file__), output / "replay.py")
     with (output / "frame_timestamps.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["frame", "video_pts_s", "source_timestamp_ns", "gt_left_ns", "gt_right_ns", "interpolation_alpha"])
-        writer.writerows((i, f"{i / fps:.9f}", int(requested[i]), int(stamps[left[i]]),
-                          int(stamps[right[i]]), f"{alpha[i]:.12f}") for i in range(count))
-    camera_poses = np.empty((count, 2, 4, 4))
+        header = ["frame", "video_pts_s", "source_timestamp_ns", "gt_left_ns", "gt_right_ns", "interpolation_alpha", "stereo_source"]
+        if native is not None:
+            header += ["native_source_index"] + [f"cam{eye}_{key}" for eye in range(2) for key in
+                ("relative_path", "timestamp_ns", "rendering_frame", "rendering_time_s", "sha256", "rgb_sha256")]
+        writer.writerow(header)
+        for i in range(count):
+            row = [i, f"{i / fps:.9f}", int(requested[i]), int(stamps[left[i]]), int(stamps[right[i]]),
+                   f"{alpha[i]:.12f}", args.stereo_source]
+            if native is not None:
+                row += [int(selected[i])] + [native["cameras"][eye][selected[i]][key] for eye in range(2) for key in
+                    ("relative_path", "timestamp_ns", "rendering_frame", "rendering_time_s", "sha256", "rgb_sha256")]
+            writer.writerow(row)
+    camera_poses = (native["camera_poses"][selected[:count]].copy() if native is not None
+                    else np.empty((count, 2, 4, 4)))
     baseline_errors, mount_errors, body_errors, image_ranges = [], [], [], []
     render_body_ids = np.asarray([model.body(Path(path).name).id for path in body_paths])
     previous_rgb, changing_frames = {}, {name: 0 for name in names}
@@ -442,9 +679,10 @@ def main(argv=None):
                     expected_rotation = head_rotation @ opengl_rotation
                     mount_errors.append(max(float(np.max(np.abs(actual_position - expected_position))),
                                             float(np.max(np.abs(data.cam_xmat[camera_id].reshape(3, 3) - expected_rotation)))))
-                    camera_poses[i, eye] = np.eye(4)
-                    camera_poses[i, eye, :3, :3] = head_rotation @ optical_rotation
-                    camera_poses[i, eye, :3, 3] = actual_position
+                    if native is None:
+                        camera_poses[i, eye] = np.eye(4)
+                        camera_poses[i, eye, :3, :3] = head_rotation @ optical_rotation
+                        camera_poses[i, eye, :3, 3] = actual_position
                 baseline = np.linalg.norm(camera_poses[i, 0, :3, 3] - camera_poses[i, 1, :3, 3])
                 baseline_errors.append(abs(baseline - sensors["baseline_m"]))
                 canvas = Image.new("RGB", video_size, (18, 24, 32))
@@ -452,11 +690,13 @@ def main(argv=None):
                 ranges = []
                 stereo_pair = []
                 for panel, (name, title) in enumerate(zip(names, titles)):
-                    renderer.update_scene(data, camera=name, scene_option=options)
-                    # Adjacent saved wall tiles cause shadow-map self-shadowing.
-                    # Keep observer ground shadows, but render clean stereo images.
-                    renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = panel < 2
-                    rgb = renderer.render()
+                    if panel >= 2 and native is not None:
+                        rgb, _ = read_native_rgb(native["cameras"][panel - 2][selected[i]], (width, height))
+                    else:
+                        renderer.update_scene(data, camera=name, scene_option=options)
+                        # Adjacent saved wall tiles cause shadow-map self-shadowing.
+                        renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = panel < 2
+                        rgb = renderer.render()
                     if name in previous_rgb and np.any(previous_rgb[name] != rgb):
                         changing_frames[name] += 1
                     previous_rgb[name] = rgb.copy()
@@ -490,7 +730,13 @@ def main(argv=None):
     probes = {name: verify_video(encoder.path, *(video_size if name == "four_views" else (width, height)),
                                 fps, count) for name, encoder in encoders.items()}
     current_hashes = {key: sha256(Path(value["path"])) for key, value in source_files.items()}
-    verification = {"passed": False, "scope": "video_replay_only", "source_validation": source_validation, "videos": probes,
+    verification = {"passed": False, "scope": "video_replay_only", "source_validation": source_validation,
+        "source_validations": source_validations, "videos": probes,
+        "stereo_source": args.stereo_source,
+        "native_rgb_validation": native["diagnostics"] if native is not None else None,
+        "native_panels_match_source_pixels_before_encoding": True if native is not None else None,
+        "native_source_indices_are_unique": len(set(selected[:count])) == count if native is not None else None,
+        "native_frames_inserted_or_repeated": 0 if native is not None else None,
         "all_views_share_frame_timestamps": True, "simulation_steps": 0,
         "maximum_stereo_baseline_error_m": max(baseline_errors),
         "maximum_camera_mount_error": max(mount_errors),
@@ -500,10 +746,10 @@ def main(argv=None):
         "minimum_frame_pixel_std_per_view": np.min(image_ranges, axis=0).tolist(),
         "source_files_unchanged": all(current_hashes[key] == value["sha256"] for key, value in source_files.items())}
     verification["passed"] = (all(p["passed"] for p in probes.values())
-        and verification["source_files_unchanged"] and max(baseline_errors) < 1e-8
+        and verification["source_files_unchanged"] and max(baseline_errors) < (1e-5 if native is not None else 1e-8)
         and max(mount_errors) < 1e-8 and max(body_errors) < 1e-8
-        and min(verification["minimum_frame_pixel_std_per_view"]) > 1.
-        and (count == 1 or min(changing_frames.values()) > 0) and min(stereo_differences) > 0.)
+        and (native is not None or (min(verification["minimum_frame_pixel_std_per_view"]) > 1.
+            and (count == 1 or min(changing_frames.values()) > 0) and min(stereo_differences) > 0.)))
     write_json(output / "verification.json", verification)
     if not verification["passed"]:
         raise RuntimeError(f"Verification failed: {verification}")

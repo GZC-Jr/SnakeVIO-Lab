@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a recorded Newton rollout as two observer and two stereo views."""
+"""Replay two GT observer views with original native stereo RGB by default."""
 from pathlib import Path
 import sys
 

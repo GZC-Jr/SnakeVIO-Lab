@@ -1,0 +1,17 @@
+extends: pitch_turn_left.yaml
+sequence_id: pitch_commands
+purpose: Continuous free-ground straight-left-straight-right-stop commands with declared stage references
+duration_s: 60
+motion: configs/motion/pitch_commands.yaml
+command_schedule_validation:
+  min_duration_s: 60
+  stop:
+    max_com_speed_m_s: 0.003
+    max_heading_drift_deg: 1.0
+    max_heading_rate_deg_s: 5.0
+    min_ground_contact_fraction: 0.8
+    max_joint_tracking_error_rad: 0.015
+    max_penetration_m: 0.002
+    max_joint_effort_nm: 1.0001
+    max_joint_velocity_rad_s: 4.0
+    max_contact_slip_m_s: 0.1

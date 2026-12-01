@@ -7,7 +7,7 @@ import shutil
 import uuid
 from snake_vio.common.io import WORKSPACE, inside, rollout_path, load_yaml, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence, validate_dataset
-from snake_vio.recording.capture_contract import contract_sha256
+from snake_vio.recording.capture_contract import contract_sha256, is_ground_capture
 import numpy as np
 
 
@@ -41,12 +41,18 @@ def export_dataset(source, repeat, dataset_id, task_root):
         if source_metadata.get(name) != repeat_metadata.get(name):
             raise ValueError(f"Repeated capture provenance differs: {name}")
     sequence_id = source_metadata['sequence_id']
+    source_config, repeat_config = [load_yaml(path/'capture_config.yaml') for path in (source, repeat)]
+    ground = is_ground_capture(source_config)
     if not re.fullmatch(r'[A-Za-z0-9_-]+',sequence_id):
         raise ValueError('Invalid captured sequence ID')
-    if sequence_id in ('S02','S03') and contract_sha256(load_yaml(source/'capture_config.yaml')) != contract_sha256(load_yaml(repeat/'capture_config.yaml')):
+    if (sequence_id in ('S02','S03') or ground) and contract_sha256(source_config) != contract_sha256(repeat_config):
         raise ValueError('Repeated model/sensors/motion/thresholds/runtime sources differ')
     comparison = None
-    if sequence_id=='S03':
+    if ground:
+        from snake_vio.datasets.ground_validation import compare_ground_restarts
+        comparison=compare_ground_restarts(source,repeat,sequence_checks=[formal_check,repeat_check])
+        if not comparison['passed']:raise ValueError(comparison['errors'])
+    elif sequence_id=='S03':
         from snake_vio.datasets.s03_validation import compare_restarts
         if source_metadata['capture_stage']!='formal' or repeat_metadata['capture_stage']!='repeat':
             raise ValueError('S03 freeze requires formal and independent repeat stages')
@@ -66,7 +72,7 @@ def export_dataset(source, repeat, dataset_id, task_root):
         raise ValueError("Staged dataset failed independent validation")
     write_json(sequence / "validation.json", staged_check)
     write_json(staging / "repeat_validation.json", repeat_check)
-    if sequence_id in ('S02','S03'):
+    if sequence_id in ('S02','S03') or ground:
         # Preserve the independent restart's raw evidence and source; self-contained archives.
         shutil.copytree(repeat,staging/'repeat'/repeat.name)
         write_yaml(staging/'repeat_provenance.yaml',{'rollout_id':repeat.name,
@@ -84,13 +90,33 @@ def export_dataset(source, repeat, dataset_id, task_root):
     write_yaml(staging / "dataset_manifest.yaml", {"schema_version": source_metadata.get("schema_version", 1), "dataset_id": dataset_id,
                "frozen": True, "created_utc": datetime.now(timezone.utc).isoformat(),
                "sequences": [sequence_id], "source_rollout_id": source.name, "repeat_rollout_id": repeat.name,
-               "repeat_sequences": {sequence_id:'repeat/'+repeat.name} if sequence_id in ('S02','S03') else {},
+               "repeat_sequences": {sequence_id:'repeat/'+repeat.name} if sequence_id in ('S02','S03') or ground else {},
                "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})
-    if sequence_id=='S03':
-        staged_dataset_check=validate_dataset(staging)
+    if sequence_id=='S03' or ground:
+        staged_dataset_check=validate_dataset(staging, require_independent_read=False) if ground else validate_dataset(staging)
         if not staged_dataset_check['passed']:
             write_json(staging/'failed_validation.json',staged_dataset_check)
             raise ValueError('Staged formal/repeat dataset failed full independent validation')
+    if ground:
+        # The final gate imports only the captured source in a fresh SDK-free process.
+        import json
+        import os
+        import subprocess
+        import sys
+        report=staging.parent/(staging.name+'_independent_read.json')
+        reader=Path(__file__).with_name('archive_reader.py')
+        process=subprocess.run([sys.executable,'-B',str(reader),str(staging),'--staging','--report',str(report)],
+            env=dict(os.environ,PYTHONPATH='',PYTHONDONTWRITEBYTECODE='1',CUDA_VISIBLE_DEVICES='-1'),
+            capture_output=True,text=True)
+        if process.returncode or not report.is_file() or not json.loads(report.read_text()).get('passed'):
+            write_json(staging.parent/(staging.name+'_reader_failure.json'),
+                       {'returncode':process.returncode,'stdout':process.stdout,'stderr':process.stderr})
+            raise ValueError('USD v2 dataset independent archived-source read failed; not frozen')
+        shutil.copyfile(report,staging/'independent_read.json')
+        manifest=load_yaml(staging/'dataset_manifest.yaml')
+        manifest['sha256']['independent_read.json']=hashlib.sha256((staging/'independent_read.json').read_bytes()).hexdigest()
+        manifest['independent_read_required']=True
+        write_yaml(staging/'dataset_manifest.yaml',manifest)
     staging.rename(destination)
     return destination
 

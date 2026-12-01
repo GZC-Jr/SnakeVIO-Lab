@@ -23,7 +23,7 @@ from snake_vio.recording.schedule import Schedule
 from snake_vio.recording.writer import Recorder, POSE_FIELDS
 
 
-def gait_statistics(states, model, config):
+def gait_statistics(states, model, config, *, reference_locks=None):
     """Use measured COM translation and contacts, not root targets, for acceptance."""
     thresholds = config['validation']
     time_s, com = states['time_s'], states['com_world_m']
@@ -68,7 +68,16 @@ def gait_statistics(states, model, config):
             errors.append('No sufficient self-propelled COM displacement')
     elif result['com_net_displacement_m'] > thresholds['max_hold_com_drift_m']:
         errors.append('Neutral-joint baseline drifts excessively')
-    if config['gait_control'] == 'wave' and 'steering_validation' in config:
+    if config['gait_control'] == 'wave' and config['motion'].get('command_schedule'):
+        from snake_vio.evaluation.gait import command_schedule_metrics
+        command_thresholds = dict(config['command_schedule_validation'])
+        command_thresholds.setdefault('straight', config['locomotion_validation'])
+        command_thresholds.setdefault('turn', config['steering_validation'])
+        result['command_schedule'] = command_schedule_metrics(states, config['motion'],
+            config['duration_s'], command_thresholds,
+            joint_names=model['public_dof_names'], reference_locks=reference_locks)
+        errors.extend(result['command_schedule']['errors'])
+    elif config['gait_control'] == 'wave' and 'steering_validation' in config:
         from snake_vio.evaluation.gait import steering_metrics
         result['steering'] = steering_metrics(states, config['motion'], config['duration_s'],
             config['steering_validation'], joint_names=model['public_dof_names'])
@@ -181,13 +190,32 @@ def run(config, output):
             return [pose_matrix(row[:3], row[3:]) for row in poses]
         neutral = np.zeros(len(names))
         neutral[indices] = gait.neutral
+        from snake_vio.motion.heading_control import HeadingPI, heading_config, heading_reference
+        heading_cfg = heading_config(config['motion'])
+        heading_controller = HeadingPI(heading_cfg) if heading_cfg else None
+        if heading_controller and (config['gait_control'] != 'wave' or not gait.steering_indices.size):
+            raise ValueError('Heading feedback requires the audited common-Yaw wave command')
+        heading_period = (round(simulation['physics_hz']/heading_cfg.update_hz) if heading_cfg else None)
+        if heading_cfg and (heading_period < 1 or
+                abs(heading_period*heading_cfg.update_hz-simulation['physics_hz']) > 1e-9):
+            raise ValueError('Heading observation rate must divide the actual physics rate')
+        heading_output = (0., 0.)
 
-        def command(t):
+        def command(t, *, control_dt=None):
+            nonlocal heading_output
             q, v = neutral.copy(), np.zeros(len(names))
             if config['gait_control'] == 'wave':
                 envelope = config['motion']['envelope']
-                q[indices], v[indices], _ = gait.compute_state(t, envelope=envelope_state(
-                    t, config['duration_s'], envelope['rest_s'], envelope['ramp_s']))
+                blend = envelope_state(t, config['duration_s'], envelope['rest_s'], envelope['ramp_s'])
+                q[indices], v[indices], _ = gait.compute_state(t, envelope=blend)
+                if heading_controller and control_dt is not None:
+                    heading_output = heading_controller.advance(control_dt, envelope=blend[0])
+                    yaw_indices = np.asarray(indices)[gait.steering_indices]
+                    q[yaw_indices] += gait.steering_signs*heading_output[0]
+                    v[yaw_indices] += gait.steering_signs*heading_output[1]
+                    if (np.any(q[yaw_indices] < gait.limits[gait.steering_indices, 0]) or
+                            np.any(q[yaw_indices] > gait.limits[gait.steering_indices, 1])):
+                        raise ValueError('Heading correction exceeds audited common-Yaw soft limits')
                 if not config['motion'].get('velocity_feedforward', True):
                     v[:] = 0.
             if np.any(q < limits[:, 0]) or np.any(q > limits[:, 1]):
@@ -202,6 +230,8 @@ def run(config, output):
             sim.step(render=False)
             scene.update(sim.get_physics_dt())
         dt = float(solver.mjw_model.opt.timestep.numpy().ravel()[0])
+        if abs(dt-sim.get_physics_dt()) > 1e-9 or manager._num_substeps != 1:
+            raise RuntimeError('Actual solver timestep/substeps differ from the declared acquisition rates')
         # Preserve the actual compiled collision/inertia model for independent audits.
         # CPU replay is a separate diagnostic, never a substitute for MJWarp acceptance.
         import mujoco
@@ -254,13 +284,31 @@ def run(config, output):
             'mujoco_geom_conaffinity': solver.mj_model.geom_conaffinity.tolist(),
             'solver_flag_bits': {flag.name: int(flag) for flag in mjw.OverflowType},
             'calibration': config['sensors'],
+            'heading_feedback': {'enabled': heading_controller is not None,
+                'measurement_source': heading_cfg.source if heading_cfg else None,
+                'measurement_is_imu_or_vio': False,
+                'parameters': config['motion'].get('heading_feedback'),
+                'application': 'Add one bounded common physical Yaw angle/rate through the existing audited gait mapping'},
             'actual_baseline_m': actual_baseline, 'actual_sensor_mounts': actual_mounts,
             'acceleration_export': exporter.metadata() if exporter else None})
         recorder = Recorder(output, names, raw_imu_fields=RAW_FIELDS, record_sensors=record_sensors)
+        capture = None
+        if config.get('capture_contract_id'):
+            if not rig or config.get('capture_stage') == 'gait_diagnostic':
+                raise ValueError('Formal ground capture requires native sensors and explicit capture stage')
+            from snake_vio.recording.ground_capture import GroundCaptureEvidence
+            capture = GroundCaptureEvidence(config=config, output=output, sim=sim, scene=scene,
+                model=model, rig=rig, exporter=exporter, schedule=schedule, environment=env,
+                runtime=runtime, recorder=recorder)
         recorder.add('base', 'groundtruth/base_pose.csv', POSE_FIELDS)
         recorder.add('contact', 'contact/data.csv', ['timestamp_ns', 'physics_step',
             'ground_contact_count', 'ground_normal_force_n', 'max_penetration_m',
             'com_x_m', 'com_y_m', 'com_z_m', 'external_applied_force_max', 'solver_overflow'])
+        if heading_controller:
+            recorder.add('heading', 'control/heading_commands.csv', ['timestamp_ns', 'physics_step',
+                'common_yaw_correction_rad', 'rate_rad_s']+
+                [name+':position_target_readback_rad' for name in names]+
+                [name+':velocity_target_readback_rad_s' for name in names])
         keys = ('time_s','joint_position_rad','joint_target_rad','body_pose_xyzw','base_pose_xyzw',
                 'head_pose_xyzw','com_world_m','ground_contact_count','ground_normal_force_n',
                 'external_applied_force_max','solver_overflow','joint_velocity_rad_s',
@@ -290,25 +338,60 @@ def run(config, output):
                 '-an','-c:v','libx264','-threads','2','-crf','20','-pix_fmt','yuv420p',
                 str(output/'ground_gait.mp4')], stdin=subprocess.PIPE, stderr=video_log)
         started = time.monotonic()
+        reference_locks = {}
+        heading_observations = []
+        completed_steps = 0
+        command_stages = config['motion'].get('command_schedule', [])
         try:
             for step in range(1, schedule.steps+1):
                 t = step*dt
-                target = command(t)
+                for stage in command_stages:
+                    if (stage['reference']['rule'] == 'stage_start_head_x'
+                            and stage['id'] not in reference_locks and t >= stage['start_s']):
+                        measured = manager.get_state_0().body_q.numpy()[native_indices[head_index]].copy()
+                        axis = Rotation.from_quat(measured[3:]).apply([1., 0., 0.])[:2]
+                        axis /= np.linalg.norm(axis)
+                        reference_locks[stage['id']] = {'time_s': (step-1)*dt,
+                            'source_state_time_s': (step-1)*dt, 'physics_dt_s': dt,
+                            'direction_world_xy': axis.tolist(), 'head_pose_xyzw': measured.tolist(),
+                            'source': 'runtime_stage_start_head_x', 'locked_before_control': True,
+                            'source_physics_step': origin_step+step-1}
+                        write_json(output/'reference_locks.json', reference_locks)
+                if heading_controller and (step-1) % heading_period == 0:
+                    measured = manager.get_state_0().body_q.numpy()[native_indices[head_index]].copy()
+                    axis = Rotation.from_quat(measured[3:]).apply([1., 0., 0.])
+                    actual_heading = float(np.arctan2(axis[1], axis[0]))
+                    reference_heading, active, stage_id = heading_reference(config['motion'], t, reference_locks)
+                    observation = heading_controller.observe(actual_heading, (step-1)*dt,
+                        reference=reference_heading, active=active)
+                    observation.update(head_pose_xyzw=measured.tolist(), physics_step=origin_step+step-1,
+                        command_time_s=t, stage_id=stage_id)
+                    heading_observations.append(observation)
+                target = command(t, control_dt=dt)
                 scene.write_data_to_sim()
                 sim.step(render=False)
                 scene.update(dt)
+                completed_steps = step
                 timestamp = schedule.timestamp_ns(step)
+                if capture:
+                    capture.observe_physics(step)
+                native_time = (capture.sample_clock() if capture and
+                    (schedule.due('imu', step) or schedule.due('camera', step)) else None)
                 if rig and schedule.due('imu', step):
-                    gyro, force, _, _ = rig.read_imu(dt)
+                    gyro, force, velocity, acceleration = rig.read_imu(dt)
                     recorder.row('imu', [timestamp, *gyro, *force])
                     recorder.row('imu_raw', [timestamp, origin_s+t, origin_step+step, rig.refresh_id,
-                        float(solver.mjw_data.time.numpy().ravel()[0]), *gyro, *force])
+                        native_time if capture else float(solver.mjw_data.time.numpy().ravel()[0]), *gyro, *force])
+                    if capture:
+                        capture.imu(timestamp, step, velocity, acceleration)
                 if schedule.due('camera', step):
                     if rig:
                         frames, _ = rig.capture(origin_step+step, origin_s+t)
                         for eye, frame in enumerate(frames):
                             recorder.image(f'cam{eye}', timestamp, frame)
                             recorder.pose('images', timestamp, frame['pose'], prefix=(f'cam{eye}', frame['rendering_frame']))
+                        if capture:
+                            capture.camera(timestamp, step, frames, native_time)
                     if observer:
                         observer.update(0., force_recompute=True)
                         rgb = observer.data.output['rgb'].torch.cpu().numpy()[0, ..., :3].astype(np.uint8)
@@ -333,6 +416,10 @@ def run(config, output):
                         raise RuntimeError('Nonfinite physical joint state')
                     recorder.row('joint', [timestamp, *np.column_stack((q, qd)).ravel()])
                     recorder.row('target', [timestamp, *target])
+                    if heading_controller:
+                        recorder.row('heading', [timestamp, origin_step+step, *heading_output,
+                            *robot.data.joint_pos_target.torch.cpu().numpy()[0],
+                            *robot.data.joint_vel_target.torch.cpu().numpy()[0]])
                     pose = manager.get_state_0().body_q.numpy()[native_indices].copy()
                     center = pose[:, :3]+Rotation.from_quat(pose[:, 3:]).apply(body_com)
                     com = np.average(center, weights=masses, axis=0)
@@ -367,6 +454,13 @@ def run(config, output):
                         raise TimeoutError('Ground gait exceeded configured wall time')
         finally:
             recorder.close()
+            if heading_controller:
+                write_json(output/'control/heading_observations.json', {'samples': heading_observations,
+                    'source': heading_cfg.source, 'measurement_is_imu_or_vio': False,
+                    'observation_state': 'Actual head pose immediately before the controlled physics step',
+                    'completed_physics_steps': completed_steps, 'expected_physics_steps': schedule.steps,
+                    'complete': completed_steps == schedule.steps,
+                    'output': heading_controller.snapshot()})
             if video:
                 video.stdin.close()
                 try:
@@ -383,12 +477,15 @@ def run(config, output):
         np.savez_compressed(output/'gait_states.npz', **states)
         write_json(output/'contact/forces.json', {'samples': contact_records,
             'force_order': ['normal','tangent1','tangent2','torsion','rolling1','rolling2']})
-        result = gait_statistics(states, model, config)
+        result = gait_statistics(states, model, config, reference_locks=reference_locks)
         result['wall_seconds'] = time.monotonic()-started
         result['acceleration_export'] = exporter.metadata() if exporter else None
         result.update(record_sensors=record_sensors, deterministic_mode=deterministic_mode)
+        if capture:
+            capture.finish()
+            result['scope'] = 'usd_v2_free_ground_capture'
         write_json(output/'gait_validation.json', result)
-        write_json(output/'status.json', {'state': 'gait_checked' if result['passed'] else 'failed',
+        write_json(output/'status.json', {'state': ('captured' if capture else 'gait_checked') if result['passed'] else 'failed',
             'scope': result['scope'], 'errors': result['errors']})
         print(json.dumps(result), flush=True)
         return 0 if result['passed'] else 1

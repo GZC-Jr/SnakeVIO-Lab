@@ -1,19 +1,8 @@
+extends: pitch_advance.yaml
 sequence_id: pitch_turn_left
 purpose: Pitch-wave propulsion and common-yaw steering simulation check; original
   USD mass distribution; uncalibrated physical parameters
-capture_stage: gait_diagnostic
-duration_s: 14
-robot: configs/robot/snake_pitch_ground.yaml
-sensors: configs/sensors/synthetic_newton.yaml
-simulation: configs/simulation/pitch_ground.yaml
 motion: configs/motion/pitch_turn_left.yaml
-scene: configs/scenes/local_newton_room.yaml
-validation:
-  max_joint_tracking_error_rad: 0.015
-  min_com_net_displacement_m: 0.02
-  max_hold_com_drift_m: 0.005
-  min_ground_contact_fraction: 0.5
-record_sensors: false
 steering_validation:
   min_complete_cycles: 3
   discard_initial_cycles: 1

@@ -1,0 +1,50 @@
+extends: pitch_heading.yaml
+recipe_id: pitch_continuous_commands_v1
+gait:
+  yaw_steering:
+    angle_rad: null
+    keyframes:
+    - {time_s: 0, angle_rad: 0.0}
+    - {time_s: 14, angle_rad: 0.0}
+    - {time_s: 16, angle_rad: -0.05}
+    - {time_s: 26, angle_rad: -0.05}
+    - {time_s: 28, angle_rad: 0.0}
+    - {time_s: 42, angle_rad: 0.0}
+    - {time_s: 44, angle_rad: 0.05}
+    - {time_s: 54, angle_rad: 0.05}
+    - {time_s: 56, angle_rad: 0.0}
+    - {time_s: 58, angle_rad: 0.0}
+    - {time_s: 60, angle_rad: 0.0}
+command_schedule:
+- id: straight_initial
+  type: straight
+  start_s: 0
+  end_s: 14
+  analysis_window_s: [5, 13]
+  reference: {rule: world_fixed, direction_world_xy: [1, 0]}
+- id: turn_left
+  type: left
+  start_s: 14
+  end_s: 28
+  analysis_window_s: [16, 26]
+  reference: {rule: body_forward}
+  yaw_bias_rad: -0.05
+- id: straight_after_left
+  type: straight
+  start_s: 28
+  end_s: 42
+  analysis_window_s: [30, 40]
+  reference: {rule: stage_start_head_x}
+- id: turn_right
+  type: right
+  start_s: 42
+  end_s: 56
+  analysis_window_s: [44, 54]
+  reference: {rule: body_forward}
+  yaw_bias_rad: 0.05
+- id: stop
+  type: stop
+  start_s: 56
+  end_s: 60
+  analysis_window_s: [59, 60]
+  reference: {rule: stop_window_start_head_x}

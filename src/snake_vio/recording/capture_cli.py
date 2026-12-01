@@ -1,6 +1,8 @@
 """One data-capture supervisor for Newton and the retained Isaac Sim backend."""
 import argparse
+from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,8 +12,37 @@ import sys
 import time
 from snake_vio.common.io import CODE, WORKSPACE, inside, load_sequence, load_yaml, new_output, rollout_path, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence
-from snake_vio.recording.capture_contract import apply_capture_options, contract_sha256, runtime_inputs, validate_stage
+from snake_vio.recording.capture_contract import apply_capture_options, contract_sha256, is_ground_capture, runtime_inputs, validate_stage
 from snake_vio.recording.provenance import snapshot, seal_rollout
+
+
+def apply_runtime_override(config, path, *, task_root):
+    """Load a reviewable candidate overlay without permitting model/gate edits."""
+    path = Path(path).resolve()
+    allowed = path.is_relative_to((CODE/'configs').resolve())
+    if task_root:
+        allowed |= path.is_relative_to(inside(task_root, WORKSPACE/'scratch'))
+    if not allowed or path.suffix not in ('.yaml', '.yml'):
+        raise ValueError('Override YAML must be under code/configs or the current scratch task root')
+    override = load_yaml(path)
+    if (not isinstance(override, dict) or not override
+            or set(override)-{'motion', 'simulation', 'record_sensors'}):
+        raise ValueError('Overrides may only change motion, simulation and record_sensors; model and acceptance thresholds are protected')
+    if any(key in override and not isinstance(override[key], dict) for key in ('motion', 'simulation')):
+        raise ValueError('Motion/simulation overrides must be mappings')
+    if 'record_sensors' in override and type(override['record_sensors']) is not bool:
+        raise ValueError('record_sensors override must be a boolean')
+    def merge(target, changed):
+        for key, value in changed.items():
+            if isinstance(value, dict) and isinstance(target.get(key), dict):
+                merge(target[key], value)
+            else:
+                target[key] = deepcopy(value)
+    merge(config, override)
+    content = path.read_bytes()
+    config['configuration_override'] = {'source_path': str(path), 'sha256': hashlib.sha256(content).hexdigest(),
+                                        'content': override, 'archived_path': 'capture_overrides.yaml'}
+    return content
 
 
 def previous_valid(path, minimum, config=None, required_stage=None):
@@ -47,16 +78,19 @@ def _newton_preconditions(args,config,parser):
         config['gait_control'] = args.gait_control
         config['preconditions'] = {'environment_rollout': str(previous)}
         return
-    if config['motion']['mode'] == 'joint_traveling_wave':
+    ground = is_ground_capture(config)
+    if ground:
+        config['gait_control'] = 'wave'
+    if config['motion']['mode'] == 'joint_traveling_wave' and not ground:
         parser.error('Use --mode gait-check for ground-gait diagnostics; these are not frozen S03 captures')
     validate_stage(config)
-    if config['sequence_id']=='S03':
+    if config['sequence_id']=='S03' or ground:
         config['runtime_inputs_sha256']=runtime_inputs(CODE)
-        if config['capture_stage'] in ('formal','repeat'):previous_valid(args.previous_smoke,10,config,'smoke')
+        if config['capture_stage'] in ('formal','repeat'):previous_valid(args.previous_smoke,14 if ground else 10,config,'smoke')
         if config['capture_stage']=='repeat':previous_valid(args.previous_formal,60,config,'formal')
     elif config['duration_s']>=60:
         previous_valid(args.previous_smoke,10,config if config['sequence_id']=='S02' else None)
-    if config['motion']['mode']!='position_drive' and config['sequence_id'] not in ('S02','S03'):
+    if not ground and config['motion']['mode']!='position_drive' and config['sequence_id'] not in ('S02','S03'):
         previous_valid(args.previous_formal,60)
     config['preconditions']={'environment_rollout':str(previous),
         'smoke_rollout':str(args.previous_smoke.resolve()) if args.previous_smoke else None,
@@ -86,9 +120,31 @@ def _supervise(command,output,timeout_s,expected_state,*,newton,environment=None
     started=time.monotonic()
     info={'command':command,'started_utc':datetime.now(timezone.utc).isoformat(),'supervisor_pid':os.getpid(),'timed_out':False}
     if newton:info.update(gpu_selection=os.environ['SNAKE_NEWTON_GPU'],task_root=os.environ['SNAKE_NEWTON_TASK_ROOT'])
+    expected_inputs = None
+    if newton and (output/'capture_config.yaml').is_file():
+        capture=load_yaml(output/'capture_config.yaml')
+        if is_ground_capture(capture):
+            expected_inputs=capture.get('runtime_inputs_sha256',{})
+    def source_check():
+        actual=runtime_inputs(CODE)
+        changed={key:{'expected':expected_inputs.get(key),'actual':actual.get(key)}
+                 for key in sorted(set(expected_inputs)|set(actual)) if expected_inputs.get(key)!=actual.get(key)}
+        return {'passed':bool(expected_inputs) and not changed,'changed_files':changed}
+    source_verification = {'before_launch':source_check()} if expected_inputs is not None else None
+    if source_verification is not None and not source_verification['before_launch']['passed']:
+        info.update(exit_code=None,returncode=None,child_started=False,wall_seconds=time.monotonic()-started)
+        source_verification['passed']=False
+        write_json(output/'process.json',info)
+        write_json(output/'runtime_inputs_validation.json',source_verification)
+        write_json(output/'status.json',{'state':'failed','error':'Runtime source/assets changed after capture contract snapshot; child not launched'})
+        seal_rollout(output)
+        return 1
     with (output/'logs/stdout.log' if newton else output/'stdout.log').open('xb') as log:
         with subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=environment,start_new_session=True) as child:
             info['child_pid']=child.pid
+            # Persist the actual launch before waiting, so an externally
+            # interrupted supervisor still leaves an identifiable attempt.
+            write_json(output/'process.json', info)
             try:returncode=child.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
                 info['timed_out']=True
@@ -103,6 +159,13 @@ def _supervise(command,output,timeout_s,expected_state,*,newton,environment=None
     write_json(output/'process.json',info)
     status=json.loads((output/'status.json').read_text())
     failed=info['exit_code']!=0 or status.get('state')!=expected_state
+    if source_verification is not None:
+        source_verification['after_child_exit']=source_check()
+        source_verification['passed']=all(check['passed'] for check in source_verification.values())
+        write_json(output/'runtime_inputs_validation.json',source_verification)
+        if not source_verification['passed']:
+            failed=True
+            status['runtime_source_error']='Runtime source/assets changed during the child process; see runtime_inputs_validation.json'
     if failed:
         status.update(state='failed',exit_code=info['exit_code'],timed_out=info['timed_out'])
         write_json(output/'status.json',status)
@@ -118,8 +181,10 @@ def main(argv=None):
     parser.add_argument('--gait-control',choices=['wave','hold'],default='wave',
         help='gait-check: compare the driven wave with a neutral-joint contact baseline')
     parser.add_argument('--sequence',type=Path)
+    parser.add_argument('--override-config',type=Path,
+        help='Candidate YAML under code/configs or current task scratch; motion/simulation/record_sensors only')
     parser.add_argument('--capture-stage',choices=['smoke','formal','repeat'],
-        help='collect: reuse the formal recipe with a default duration of 10/60/10 seconds')
+        help='collect: one recipe; legacy 10/60/10 s, USD v2 ground 14/60/60 s')
     parser.add_argument('--duration-s',type=float)
     parser.add_argument('--physics-hz',type=int,
         help='gait-check only: positive integer physics rate for a timestep comparison')
@@ -132,6 +197,19 @@ def main(argv=None):
     args=parser.parse_args(argv)
     sequence=args.sequence or CODE/('configs/sequences/S01_formal.yaml' if args.backend=='isaacsim45' else 'configs/sequences/S01_newton_formal.yaml')
     config=load_sequence(sequence)
+    override_content = None
+    try:
+        if args.override_config is not None:
+            if args.mode not in ('collect', 'gait-check'):
+                raise ValueError('--override-config is only valid for collect or gait-check')
+            override_content=apply_runtime_override(config,args.override_config,
+                task_root=os.environ.get('SNAKE_NEWTON_TASK_ROOT') or os.environ.get('SNAKE_TASK_ROOT'))
+        if args.timeout_s is not None:
+            if args.timeout_s <= 0:
+                raise ValueError('--timeout-s must be positive')
+            config['simulation']['max_wall_seconds']=args.timeout_s
+    except ValueError as error:
+        parser.error(str(error))
     backend='newton' if config['simulation'].get('physics')=='newton_mjwarp' else 'isaacsim45'
     if args.backend!='auto' and args.backend!=backend:parser.error('Requested backend differs from the sequence simulation configuration')
     try:
@@ -140,6 +218,11 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     newton=backend=='newton'
+    requested, adaptation = None, None
+    if args.mode == 'collect' and is_ground_capture(config):
+        from snake_vio.simulation.usd_gait_adapter import adapt_ground_gait
+        requested = deepcopy(config)
+        config, adaptation = adapt_ground_gait(config)
     if args.mode == 'gait-check' and not newton:
         parser.error('gait-check requires the Newton backend')
     if newton:
@@ -154,13 +237,18 @@ def main(argv=None):
     if newton:(output/'logs').mkdir()
     source=snapshot(output,config if newton else None)
     if config is not None:write_yaml(output/'capture_config.yaml',config)
+    if override_content is not None:
+        (output/'capture_overrides.yaml').write_bytes(override_content)
+    if adaptation is not None:
+        write_yaml(output/'capture_config.requested.yaml',requested)
+        write_json(output/'model_adaptation.json',adaptation)
     if args.last_output_file:
         pointer=inside(args.last_output_file);pointer.parent.mkdir(parents=True,exist_ok=True);pointer.write_text(str(output)+'\n')
     write_json(output/'status.json',{'state':'starting','mode':args.mode})
     print(output,flush=True)
     if newton:
         module=('snake_vio.simulation.newton_environment' if args.mode=='environment' else
-                'snake_vio.simulation.newton_gait' if args.mode=='gait-check' else 'snake_vio.recording.newton_capture')
+                'snake_vio.simulation.newton_gait' if args.mode=='gait-check' or is_ground_capture(config) else 'snake_vio.recording.newton_capture')
         command=['bash',str(CODE/'environments/isaac_sim/run_newton.sh'),str(output),'-m',module,'--output',str(output)]
         expected='environment_passed' if args.mode=='environment' else 'gait_checked' if args.mode=='gait-check' else 'captured';environment=None
     else:

@@ -26,9 +26,12 @@ def _yaw_steering_data(steering):
         raise ValueError('Yaw steering requires an explicit nonempty joint_direction_sign mapping')
     if any(isinstance(sign, (bool, np.bool_)) or sign not in (-1, 1) for sign in signs.values()):
         raise ValueError('Yaw steering direction signs must be -1 or +1')
-    if ('angle_rad' in steering) == ('keyframes' in steering):
+    # An extends-based recipe can explicitly clear its inherited scalar when
+    # replacing it with a time sequence. Two active commands remain invalid.
+    has_angle = steering.get('angle_rad') is not None
+    if has_angle == ('keyframes' in steering):
         raise ValueError('Yaw steering requires either angle_rad or keyframes')
-    if 'angle_rad' in steering:
+    if has_angle:
         times = np.array([0.])
         try:
             angles = np.asarray([steering['angle_rad']], dtype=float)

@@ -8,6 +8,7 @@ from PIL import Image
 from snake_vio.common.geometry import pose_matrix, static_specific_force
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.schedule import Schedule
+from snake_vio.recording.capture_contract import is_ground_capture
 
 
 def csv_rows(path):
@@ -111,6 +112,10 @@ def validate_sequence(path):
             rows, times = channel(name, f"{name}/data.csv", "camera", ["timestamp_ns", "filename", "rendering_frame", "rendering_time_s"])
             frame_ids = np.array([int(row["rendering_frame"]) for row in rows])
             require(np.all(np.diff(frame_ids) > 0), f"{name}: stale render frame ID")
+            indexed_files = [(path/name/row['filename']).resolve() for row in rows]
+            actual_files = {file.resolve() for file in (path/name/'data').glob('*.png')}
+            require(len(indexed_files) == len(set(indexed_files)), f'{name}: duplicate image filename/reference')
+            require(set(indexed_files) == actual_files, f'{name}: indexed/actual PNG file sets differ')
             hashes, contrasts = set(), []
             for row in rows:
                 file = path / name / row["filename"]
@@ -254,7 +259,9 @@ def validate_sequence(path):
                 result["statistics"][name + "_static_drift"] = {"translation_m": drift, "rotation_rad": rotation}
                 require(drift <= thresholds["max_static_translation_drift_m"] and rotation <= thresholds["max_static_rotation_drift_rad"], f"{name}: static GT drift exceeds configured tolerance")
         if newton:
-            require(meta["schema_version"] == 2, "Newton requires explicit format version 2")
+            expected_schema = 4 if is_ground_capture(config) else 2
+            require(meta['schema_version'] == expected_schema,
+                    f'Newton capture contract requires explicit format version {expected_schema}')
             from snake_vio.datasets.newton_validation import validate_newton_evidence
             extra_errors, extra_stats = validate_newton_evidence(path, meta, config)
             errors.extend(extra_errors)
@@ -271,7 +278,7 @@ def validate_sequence(path):
     return result
 
 
-def validate_dataset(path):
+def validate_dataset(path, *, require_independent_read=True):
     path = Path(path).resolve()
     result = {"passed": False, "errors": [], "sequences": {}}
     try:
@@ -301,6 +308,15 @@ def validate_dataset(path):
             result["sequences"][sequence] = check
             if not check['passed']:
                 result['errors'].append(f'Sequence {sequence} failed validation')
+            if is_ground_capture(load_yaml(path/'sequences'/sequence/'capture_config.yaml')):
+                if sequence not in manifest.get('repeat_sequences', {}):
+                    result['errors'].append('USD v2 frozen dataset lacks its complete independent repeat')
+                if require_independent_read:
+                    receipt=json.loads((path/'independent_read.json').read_text())
+                    if (manifest.get('independent_read_required') is not True or receipt.get('passed') is not True
+                            or receipt.get('all_project_modules_from_frozen_archive') is not True
+                            or receipt.get('sdk_modules_loaded') != []):
+                        result['errors'].append('USD v2 archive lacks a successful independent archived-source read')
         if 'S03' in manifest['sequences'] and 'S03' not in manifest.get('repeat_sequences',{}):
             result['errors'].append('S03 frozen dataset lacks full independent repeat evidence')
         for sequence,relative in manifest.get('repeat_sequences',{}).items():
@@ -313,12 +329,18 @@ def validate_dataset(path):
             result.setdefault('repeat_sequences',{})[sequence]=check
             if not check['passed']:
                 result['errors'].append(f'Independent repeat {sequence} failed validation')
-            if sequence=='S03':
+            ground = is_ground_capture(load_yaml(path/'sequences'/sequence/'capture_config.yaml'))
+            if sequence=='S03' or ground:
                 from snake_vio.datasets.s03_validation import compare_restarts
                 formal=path/'sequences'/sequence
                 if load_yaml(formal/'capture_config.yaml')['capture_stage']!='formal' or load_yaml(repeat_path/'capture_config.yaml')['capture_stage']!='repeat':
-                    result['errors'].append('S03 archive formal/repeat stage mismatch')
-                comparison=compare_restarts(formal,repeat_path)
+                    result['errors'].append(('USD v2' if ground else 'S03')+' archive formal/repeat stage mismatch')
+                if ground:
+                    from snake_vio.datasets.ground_validation import compare_ground_restarts
+                    comparison=compare_ground_restarts(formal,repeat_path,
+                        sequence_checks=[result['sequences'][sequence],check])
+                else:
+                    comparison=compare_restarts(formal,repeat_path)
                 result['repeat_comparison']=comparison
                 result['errors'].extend(comparison['errors'])
     except Exception as exc:
@@ -339,7 +361,7 @@ def main(argv=None):
         sub=modes.add_parser(mode)
         sub.add_argument('path',type=Path)
         sub.add_argument('--report',type=Path,required=mode=='archive')
-    repeat=modes.add_parser('repeat',help='Compare independent S03 restarts')
+    repeat=modes.add_parser('repeat',help='Compare independent restarts under their explicit capture contract')
     repeat.add_argument('left',type=Path);repeat.add_argument('right',type=Path)
     repeat.add_argument('--report',type=Path,required=True)
     repeat.add_argument('--require-identical',action='store_true')
@@ -350,9 +372,16 @@ def main(argv=None):
         command=[sys.executable,'-B',str(CODE/'src/snake_vio/datasets/archive_reader.py'),str(args.path),'--report',str(args.report)]
         return subprocess.run(command,env=dict(os.environ,PYTHONPATH='',CUDA_VISIBLE_DEVICES='-1')).returncode
     if args.mode=='repeat':
-        from snake_vio.datasets.s03_validation import compare_restarts, verify_restart_identity
-        result=compare_restarts(inside(args.left),inside(args.right))
-        if args.require_identical:
+        ground = is_ground_capture(load_yaml(inside(args.left)/'capture_config.yaml'))
+        if ground:
+            from snake_vio.datasets.ground_validation import compare_ground_restarts
+            if args.require_identical:
+                parser.error('USD v2 native sensor mode has a tolerance repeat contract; byte identity is not an acceptance claim')
+            result=compare_ground_restarts(inside(args.left),inside(args.right))
+        else:
+            from snake_vio.datasets.s03_validation import compare_restarts, verify_restart_identity
+            result=compare_restarts(inside(args.left),inside(args.right))
+        if args.require_identical and not ground:
             result['whole_record_identity']=verify_restart_identity(args.left,args.right)
             if not result['whole_record_identity']['passed']:
                 result['passed']=False
