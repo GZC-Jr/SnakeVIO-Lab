@@ -15,7 +15,7 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from snake_vio.common.io import CODE, WORKSPACE, inside, load_yaml, write_json
+from snake_vio.common.io import CODE, WORKSPACE, inside, load_yaml, write_json, write_yaml
 from snake_vio.common.geometry import pose_matrix
 from snake_vio.motion.gait import gait_from_config
 from snake_vio.motion.targets import envelope_state
@@ -92,10 +92,16 @@ def run(config, output):
     from snake_vio.simulation.newton_scene import build_scene, actual_model
     from snake_vio.simulation.newton_acceleration_export import install_acceleration_export
     from snake_vio.sensors.newton_rig import NewtonRig, RAW_FIELDS
-    from snake_vio.motion.kinematics import audit_gait_kinematics
+    from snake_vio.simulation.usd_gait_adapter import adapt_ground_gait, audit_gait_reference
     from snake_vio.simulation.newton_environment import environment, verify_runtime
 
     output = inside(output, WORKSPACE/'outputs/rollouts')
+    effective, adaptation = adapt_ground_gait(config)
+    if adaptation is not None:
+        write_yaml(output/'capture_config.requested.yaml', config)
+        config = effective
+        write_yaml(output/'capture_config.yaml', config)
+        write_json(output/'model_adaptation.json', adaptation)
     simulation = config['simulation']
     record_sensors = config.get('record_sensors', True)
     deterministic_mode = simulation.get('deterministic_mode', 'not_guaranteed')
@@ -132,7 +138,7 @@ def run(config, output):
             entry['archived_path'] = relative
         model = actual_model(scene, manager, config)
         write_json(output/'newton_model.json', model)
-        audit = audit_gait_kinematics(model, config['robot'], CODE/config['robot']['source_urdf'])
+        audit = audit_gait_reference(model, config['robot'])
         write_json(output/'gait_kinematics.json', audit)
         gait = gait_from_config(config['motion'])
         if gait.cfg.yaw_steering is not None:
@@ -141,7 +147,8 @@ def run(config, output):
                 config['robot']['prim_path']+'/'+config['robot']['base_relative'],
                 gait.cfg.yaw_steering['joint_direction_sign'])
             write_json(output/'uniform_yaw_audit.json', yaw_audit)
-        if not audit['urdf_comparison']['trunk_matches'] or not audit['initial_trunk_pose_check']['matches_zero_fk']:
+        reference = audit.get('source_usd_comparison', audit.get('urdf_comparison'))
+        if not reference['trunk_matches'] or not audit['initial_trunk_pose_check']['matches_zero_fk']:
             raise ValueError('Actual trunk frames differ from the verified kinematics')
         for entry in audit['entries']:
             name = entry['joint']

@@ -1,6 +1,6 @@
 # 正式入口
 
-`run_capture.py` 监督真实仿真采集，`export_dataset.py` 校验并冻结正式与独立重复记录。核心逻辑位于 `src/snake_vio/`；一次性脚本不进入本目录。
+`run_capture.py` 监督真实仿真采集，`export_dataset.py` 校验并冻结正式与独立重复记录，`render_rollout.py` 从归档实际位姿生成同步四画面视频。核心逻辑位于 `src/snake_vio/`；一次性脚本不进入本目录。
 
 以下命令在 `workspace/code/` 执行。选择可用 GPU，再激活保留的正式环境；激活过程不安装依赖。
 
@@ -22,9 +22,23 @@ IFS= read -r ENVIRONMENT_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/environment.txt"
   --last-output-file "$SNAKE_NEWTON_TASK_ROOT/advance.txt"
 ```
 
-将配方改为 `pitch_turn_left.yaml` 或 `pitch_turn_right.yaml` 即分别使用统一 Yaw −0.05 或 +0.05 rad。角度是每个关节的相对角，不是整机航向。Pitch 为 0.25 rad、0.5 Hz 的空间行波；完整映射位于 motion 配置中。
+将配方改为 `pitch_turn_left.yaml` 或 `pitch_turn_right.yaml` 即分别使用统一几何 Yaw −0.05 或 +0.05 rad。角度是关节的相对角，不是整机航向。新 USD 的6个Yaw关节按实际轴向转换符号。Pitch 为 0.25 rad、0.5 Hz 的空间行波；完整适配结果保存于 rollout 的 `capture_config.yaml` 和 `model_adaptation.json`。
 
 同一配方附加 `--physics-hz 2400` 进行时间步对照；默认 1200 Hz。附加 `--gait-control hold` 检查零位静止漂移；`--duration-s` 修改记录时长。每次调用创建新记录，不覆盖前一次结果。该模式是接触运动验证，不产生已验收的双目/IMU 数据集。
+
+## 四画面回放
+
+使用同一保留环境中的 MuJoCo/EGL、USD 读取库与系统 ffmpeg/ffprobe：
+
+```bash
+"$SNAKE_NEWTON_PYTHON" -B scripts/render_rollout.py \
+  --rollout ../outputs/delivery_20261201T105653Z/rollouts/20261201T101744Z_pitch_advance_newton_868f28 \
+  --egl-device 0
+```
+
+必须显式指定 rollout；默认按源相机帧率回放完整记录。可通过 `--start-s` / `--end-s` 裁剪、`--fps` 改变帧率，或 `--composite-only` 只保留四宫格。`--output` 仅接受 `outputs/reports/` 下的新目录，`--task-root` 指定 `scratch/` 下的缓存目录；两者均默认生成独立 ID。
+
+上排为斜上方与侧方第三人称视角，下排为左右双目。所有画面共用时间戳，位置线性插值、姿态SLERP，不重新推进物理。输出含四宫格与4路独立 MP4、帧时间表、相机位姿、输入哈希和视频验证。双目为实际GT的离线渲染；原生采集RGB仍留在原 rollout。视频验证和源运动验收分开记录，源运动失败时仍可回放以检查问题。
 
 ## S01 / S02 / S03 数据采集
 

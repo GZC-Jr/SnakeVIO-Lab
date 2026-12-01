@@ -1,4 +1,4 @@
-asset: assets/robots/snake_robot/urdf/snake_robot/snake_robot.usd
+asset: assets/robots/snake_robot/urdf/snake_robot/snake_robot_legacy.usd
 source_urdf: assets/robots/snake_robot/urdf/snake_robot.urdf
 source_of_simulation_structure: existing_usd
 prim_path: /World/envs/env_0/Snake

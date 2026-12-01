@@ -44,13 +44,42 @@ def load_yaml(path):
     return yaml.safe_load(Path(path).read_text())
 
 
+def load_config(path, _parents=()):
+    """Resolve an optional sibling-relative base; mappings merge, other values replace.
+
+    Only live configuration uses inheritance. Archived YAML is always read literally.
+    """
+    path = inside(path, CODE)
+    if path in _parents:
+        raise ValueError(f"Configuration inheritance cycle: {path}")
+    config = load_yaml(path)
+    if not isinstance(config, dict):
+        raise ValueError(f"Expected a configuration mapping: {path}")
+    if 'extends' not in config:
+        return config
+    base = config.pop('extends')
+    if not isinstance(base, str) or not base.strip():
+        raise ValueError(f"extends must name one base configuration: {path}")
+    result = load_config(path.parent / base, (*_parents, path))
+
+    def merge(target, override):
+        for key, value in override.items():
+            if isinstance(value, dict) and isinstance(target.get(key), dict):
+                merge(target[key], value)
+            else:
+                target[key] = value
+
+    merge(result, config)
+    return result
+
+
 def write_yaml(path, value):
     import yaml
     inside(path).write_text(yaml.safe_dump(value, sort_keys=False, allow_unicode=True))
 
 
 def load_sequence(path):
-    config = load_yaml(inside(path, CODE))
+    config = load_config(path)
     for category in ("robot", "sensors", "simulation", "motion", "scene"):
-        config[category] = load_yaml(inside(CODE / config[category], CODE))
+        config[category] = load_config(CODE / config[category])
     return config

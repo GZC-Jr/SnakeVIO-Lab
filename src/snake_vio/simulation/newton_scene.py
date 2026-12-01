@@ -4,7 +4,8 @@ import shutil
 import numpy as np
 from scipy.spatial.transform import Rotation
 from snake_vio.common.io import CODE, load_yaml, write_json
-from snake_vio.simulation.model_audit import audit_urdf, audit_usd, compare_models, sha256
+from snake_vio.simulation.model_audit import audit_urdf, audit_usd, sha256
+from snake_vio.simulation.usd_gait_adapter import apply_gait_model_contact, compare_model_sources
 
 
 def build_scene(config, output):
@@ -27,7 +28,8 @@ def build_scene(config, output):
     controller_file = CODE / 'assets/robots/snake_robot/config/joint_names_snake_robot.yaml'
     controller_names = load_yaml(controller_file)['controller_joint_names']
     audit = {'urdf': urdf_audit, 'usd': usd_audit,
-             'comparison': compare_models(urdf_audit, usd_audit, controller_names),
+             'comparison': compare_model_sources(urdf_audit, usd_audit, controller_names,
+                                                 robot.get('gait_model_adapter')),
              'handover_control_policy': 'Audited as background only; actual Newton DOF names drive the robot'}
     write_json(output / 'model_audit.json', audit)
     if set(usd_audit['unresolved']) - {'OmniPBR.mdl'} or usd_audit['external_assets']:
@@ -65,6 +67,7 @@ def build_scene(config, output):
         if prim.GetRelationship('material:binding'):
             UsdShade.MaterialBindingAPI.Apply(prim)
     default_path = str(stage.GetDefaultPrim().GetPath())
+    apply_gait_model_contact(stage, robot)
     for name, value in robot['mass_override'].items():
         api = UsdPhysics.MassAPI.Apply(stage.GetPrimAtPath(default_path + '/' + name))
         if 'diagonal_inertia_kg_m2' not in value and any(api.GetDiagonalInertiaAttr().Get() or ()):

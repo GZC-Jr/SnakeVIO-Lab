@@ -169,7 +169,11 @@ def validate_newton_evidence(path, meta, config):
         expected_fields = ['timestamp_ns', 'physics_step', 'advance_copies', 'cacc_exports'] + [
             f'{kind}_{name}' for kind in ('continuous_qacc', 'integration_qacc') for name in names]
         with (path/'imu0/integration_acceleration.csv').open(newline='') as stream:
-            require(next(csv.reader(stream)) == expected_fields, 'Integration acceleration trace columns differ')
+            fields = next(csv.reader(stream), None)
+        require(fields == expected_fields, 'Integration acceleration trace columns differ')
+        if fields != expected_fields:
+            # Downstream S03 checks consume these columns; reject before indexing them.
+            return errors, stats
         evidence = read('imu0/integration_acceleration.csv')
         require(len(evidence) == len(raw), 'Incomplete integration acceleration trace')
         origin_step = meta['simulation_origin_physics_step']
