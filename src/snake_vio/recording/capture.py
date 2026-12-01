@@ -152,6 +152,8 @@ def collect(config, output):
                 "requested_gpu_index": sim["gpu_index"], "render_device_evidence": "kit.log GPU table",
                 "frames": "world Z-up; camera optical RDF; IMU configured axes", "quaternion_order": "xyzw",
                 "timestamp_unit": "ns", "timestamp_origin": "after warmup; simulation_origin_s", "capture_completed": False}
+    if config.get("capture_stage") is not None:
+        metadata["capture_stage"] = config["capture_stage"]
     write_yaml(output / "metadata.yaml", metadata)
     stage.Flatten().Export(str(output / "derived_scene.usda"))
     writer = Recorder(output, names, png_compression_level=sim["png_compression_level"])
@@ -228,17 +230,21 @@ def main(argv=None):
     from pathlib import Path
     import traceback
     from snake_vio.common.io import inside, load_sequence
+    from snake_vio.recording.capture_contract import apply_capture_options
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--mode", choices=["render-smoke", "collect"], required=True)
-    parser.add_argument("--sequence", type=Path, default=CODE / "configs/sequences/S01_smoke.yaml")
+    parser.add_argument("--sequence", type=Path, default=CODE / "configs/sequences/S01_formal.yaml")
+    parser.add_argument("--capture-stage", choices=["smoke", "formal", "repeat"])
     parser.add_argument("--duration-s", type=float)
     parser.add_argument("--gpu", type=int)
     args = parser.parse_args(argv)
     output = inside(args.output)
     config = load_sequence(args.sequence)
-    if args.duration_s is not None:
-        config["duration_s"] = args.duration_s
+    try:
+        apply_capture_options(config, mode=args.mode, capture_stage=args.capture_stage, duration_s=args.duration_s)
+    except ValueError as error:
+        parser.error(str(error))
     if args.gpu is not None:
         config["simulation"]["gpu_index"] = args.gpu
     write_yaml(output / "capture_config.yaml", config)

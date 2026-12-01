@@ -17,6 +17,9 @@ def build_scene(config, output):
     from isaaclab_newton.renderers import NewtonWarpRendererCfg
 
     robot, sensors, room = (config[key] for key in ('robot', 'sensors', 'scene'))
+    free_root = robot.get('free_root', False)
+    if free_root and robot.get('carrier'):
+        raise ValueError('A free-root gait cannot use a driven carrier')
     source = CODE / robot['asset']
     urdf_audit = audit_urdf(CODE / 'assets/robots/snake_robot')
     usd_audit = audit_usd(source)
@@ -64,9 +67,23 @@ def build_scene(config, output):
     default_path = str(stage.GetDefaultPrim().GetPath())
     for name, value in robot['mass_override'].items():
         api = UsdPhysics.MassAPI.Apply(stage.GetPrimAtPath(default_path + '/' + name))
+        if 'diagonal_inertia_kg_m2' not in value and any(api.GetDiagonalInertiaAttr().Get() or ()):
+            raise ValueError('A mass-only override requires importer-derived source inertia')
         api.CreateMassAttr(value['mass_kg'])
-        api.CreateDiagonalInertiaAttr(Gf.Vec3f(*value['diagonal_inertia_kg_m2']))
+        if 'diagonal_inertia_kg_m2' in value:
+            api.CreateDiagonalInertiaAttr(Gf.Vec3f(*value['diagonal_inertia_kg_m2']))
     carrier = robot.get('carrier')
+    contact = robot.get('contact')
+    if contact:
+        # Bind materials to existing collision meshes; never replace source geometry.
+        material = UsdShade.Material.Define(stage, default_path + '/GroundContactMaterial')
+        physics = UsdPhysics.MaterialAPI.Apply(material.GetPrim())
+        physics.CreateStaticFrictionAttr(contact['friction'])
+        physics.CreateDynamicFrictionAttr(contact['friction'])
+        physics.CreateRestitutionAttr(0.)
+        for prim in stage.Traverse():
+            if prim.HasAPI(UsdPhysics.CollisionAPI):
+                UsdShade.MaterialBindingAPI.Apply(prim).Bind(material, materialPurpose='physics')
     if carrier:
         if not carrier['synthetic']:
             raise ValueError('The additional slide must be explicitly synthetic')
@@ -105,7 +122,7 @@ def build_scene(config, output):
     write_json(models / 'derivation.json', {'source_sha256':usd_audit['usd_sha256'],
         'derived_sha256':sha256(derived),'synthetic':True,'material_changes':material_changes,
         'mass_overrides':robot['mass_override'],'base_constraint':robot['base_constraint'],
-        'carrier':carrier,'fixed_root':not bool(carrier),
+        'carrier':carrier,'fixed_root':not bool(carrier) and not free_root, 'contact':contact,
         'derived_unresolved':derived_audit['unresolved']})
 
     cfg = InteractiveSceneCfg(num_envs=1, env_spacing=5.)
@@ -119,7 +136,7 @@ def build_scene(config, output):
                 stiffness=spec['stiffness'], damping=spec['damping'], effort_limit_sim=spec['effort_limit'])
     cfg.snake = ArticulationCfg(
         prim_path='{ENV_REGEX_NS}/Snake',
-        spawn=sim_utils.UsdFileCfg(usd_path=str(derived), fix_root_link=None if carrier else True),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(derived), fix_root_link=False if free_root else None if carrier else True),
         init_state=ArticulationCfg.InitialStateCfg(pos=tuple(robot['world_translation_m'])),
         actuators=actuators)
 
@@ -130,6 +147,10 @@ def build_scene(config, output):
             init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(pos)))
 
     cfg.floor = box('/World/Room/Floor', (0, 0, -.025), room['floor_size_m'], (.3, .3, .3), True)
+    if contact:
+        from isaaclab.sim.spawners.materials.physics_materials_cfg import UsdPhysicsRigidBodyMaterialCfg
+        cfg.floor.spawn.physics_material = UsdPhysicsRigidBodyMaterialCfg(
+            static_friction=contact['friction'], dynamic_friction=contact['friction'], restitution=0.)
     tile = room['checker_tile_m']
     ny, nz = (round(room[key] / tile) for key in ('checker_y_extent_m', 'checker_z_extent_m'))
     for iy in range(ny):
@@ -140,7 +161,7 @@ def build_scene(config, output):
     for index, obj in enumerate(room['cubes']):
         setattr(cfg, f'object_{index}', box(f'/World/Room/Object_{index}', obj['position'], obj['scale'], obj['color']))
     rotation = tuple(Rotation.from_matrix(sensors['R_head_optical']).as_quat())
-    for eye in range(2):
+    for eye in range(2 if config.get('record_sensors', True) else 0):
         setattr(cfg, f'cam{eye}', CameraCfg(
             prim_path=f'{{ENV_REGEX_NS}}/Snake/{robot["head_relative"]}/cam{eye}',
             width=sensors['resolution'][0], height=sensors['resolution'][1],
@@ -153,9 +174,19 @@ def build_scene(config, output):
                 clipping_range=tuple(sensors['clipping_range_m'])),
             offset=CameraCfg.OffsetCfg(pos=tuple(sensors[f'cam{eye}_translation_head_m']), rot=rotation, convention='ros'),
             renderer_cfg=NewtonWarpRendererCfg()))
-    cfg.imu0 = ImuCfg(prim_path='{ENV_REGEX_NS}/Snake/' + robot['head_relative'],
-        offset=ImuCfg.OffsetCfg(pos=tuple(sensors['imu_translation_head_m']),
-                               rot=tuple(sensors['imu_quaternion_head_xyzw'])))
+    if config.get('record_sensors', True):
+        cfg.imu0 = ImuCfg(prim_path='{ENV_REGEX_NS}/Snake/' + robot['head_relative'],
+            offset=ImuCfg.OffsetCfg(pos=tuple(sensors['imu_translation_head_m']),
+                                   rot=tuple(sensors['imu_quaternion_head_xyzw'])))
+    if 'observer' in config:
+        observer = config['observer']
+        cfg.observer = CameraCfg(prim_path='/World/Observer/Camera',
+            width=observer['resolution'][0], height=observer['resolution'][1],
+            data_types=['rgb'], update_period=0., update_latest_camera_pose=True,
+            spawn=sim_utils.PinholeCameraCfg(focal_length=24., horizontal_aperture=32., clipping_range=(.01, 20.)),
+            offset=CameraCfg.OffsetCfg(pos=tuple(observer['position_world_m']),
+                rot=tuple(observer['quaternion_world_optical_xyzw']), convention='ros'),
+            renderer_cfg=NewtonWarpRendererCfg())
     scene = InteractiveScene(cfg)
     return scene, audit
 
@@ -170,7 +201,10 @@ def actual_model(scene, manager, config):
     auxiliary_names = [carrier[k+'_joint'] for k in ('slide','pitch')] if carrier else []
     if set(names) != set(robot_names + auxiliary_names):
         raise ValueError(f'Unexpected actual Newton DOFs: {names}')
-    if not carrier and not robot.is_fixed_base:
+    free_root = config['robot'].get('free_root', False)
+    if free_root and robot.is_fixed_base:
+        raise ValueError('Ground gait requires an actual free Newton root')
+    if not free_root and not carrier and not robot.is_fixed_base:
         raise ValueError('S01 requires the actual Newton root to be fixed')
     paths = [config['robot']['prim_path'] + '/' + name for name in robot.body_names]
     if not set(paths).issubset(set(model.body_label)):

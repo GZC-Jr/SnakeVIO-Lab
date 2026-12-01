@@ -1,0 +1,34 @@
+sequence_id: pitch_turn_right
+purpose: Pitch-wave propulsion and common-yaw steering simulation check; original
+  USD mass distribution; uncalibrated physical parameters
+capture_stage: gait_diagnostic
+duration_s: 14
+robot: configs/robot/snake_pitch_ground.yaml
+sensors: configs/sensors/synthetic_newton.yaml
+simulation: configs/simulation/pitch_ground.yaml
+motion: configs/motion/pitch_turn_right.yaml
+scene: configs/scenes/local_newton_room.yaml
+validation:
+  max_joint_tracking_error_rad: 0.015
+  min_com_net_displacement_m: 0.02
+  max_hold_com_drift_m: 0.005
+  min_ground_contact_fraction: 0.5
+record_sensors: false
+steering_validation:
+  min_complete_cycles: 3
+  discard_initial_cycles: 1
+  min_forward_per_cycle_m: 0.003
+  min_positive_cycle_fraction: 0.9
+  min_expected_turn_per_cycle_deg: 0.3
+  min_correct_turn_cycle_fraction: 0.9
+  min_forward_to_path_ratio: 0.4
+  min_translation_per_turn_rad_m: 0.05
+  max_yaw_joint_error_rad: 0.015
+  max_yaw_joint_spread_rad: 0.02
+  min_yaw_same_sign_fraction: 0.9
+  max_joint_tracking_error_rad: 0.015
+  max_penetration_m: 0.002
+  max_joint_effort_nm: 1.0001
+  max_joint_velocity_rad_s: 4.0
+  min_ground_contact_fraction: 0.8
+  max_contact_slip_m_s: 0.1

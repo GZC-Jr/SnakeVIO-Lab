@@ -15,6 +15,18 @@ def inside(path, root=WORKSPACE):
     return result
 
 
+def rollout_path(path):
+    """Accept live or archived rollout inputs without permitting unrelated folders."""
+    result = inside(path, WORKSPACE / 'outputs')
+    parts = result.relative_to((WORKSPACE / 'outputs').resolve()).parts
+    live = len(parts) >= 2 and parts[0] == 'rollouts'
+    archived = (len(parts) >= 3 and parts[0].startswith('delivery_')
+                and parts[1] == 'rollouts')
+    if not (live or archived):
+        raise ValueError(f'Expected a live or archived rollout: {result}')
+    return result
+
+
 def new_output(label, root=None):
     name = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{label}_{uuid.uuid4().hex[:6]}"
     root = inside(root or WORKSPACE / "outputs/rollouts", WORKSPACE / "outputs/rollouts")

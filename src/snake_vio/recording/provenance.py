@@ -34,7 +34,7 @@ def snapshot(output, config=None):
                 manifest[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
     for relative in ("pyproject.toml", "AGENTS.md", "README.md"):
         shutil.copyfile(CODE / relative, target / relative)
-    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "docs/setup/isaaclab3_newton_s01.md", "docs/setup/isaaclab3_newton_s02.md", "docs/setup/isaaclab3_newton_s03.md", "AGENTS.md"):
+    for relative in ("docs/architecture.md", "docs/conventions.md", "docs/dataset_format.md", "docs/setup/isaaclab3_newton_s01.md", "docs/setup/isaaclab3_newton_s02.md", "docs/setup/isaaclab3_newton_s03.md", "docs/setup/isaaclab3_newton_ground_gait.md", "docs/蛇形机器人行波步态控制_接口说明及仿真优化.md", "AGENTS.md"):
         path = WORKSPACE / relative
         if path.is_file():
             dest = target / "workspace_docs" / relative

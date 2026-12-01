@@ -1,48 +1,72 @@
-# 数据产出入口
+# 正式入口
 
-本目录只保留两个 Python 入口，默认双目间距 50 mm：
+`run_capture.py` 监督真实仿真采集，`export_dataset.py` 校验并冻结正式与独立重复记录。核心逻辑位于 `src/snake_vio/`；一次性脚本不进入本目录。
 
-| 入口 | 直接产出 |
-|---|---|
-| `run_capture.py` | 真实双目、IMU、encoder、载体、GT 和来源记录；监督器创建独立 rollout ID |
-| `export_dataset.py` | 从通过验收的正式/重复采集生成独立冻结数据集 |
-
-Newton 是默认后端；`--sequence` 也可自动识别旧 Isaac Sim 4.5 配置。后者要求明确 `--accept-eula`。内部子进程由 `recording.newton_capture`、`recording.capture`、`simulation.newton_environment` 模块启动，不再另放 scripts 包装文件。
+以下命令在 `workspace/code/` 执行。选择可用 GPU，再激活保留的正式环境；激活过程不安装依赖。
 
 ```bash
-# 先按 docs/setup/isaaclab3_newton_s03.md 设置新 scratch、GPU 和正式 venv。
+export SNAKE_NEWTON_GPU=0
+export SNAKE_NEWTON_TASK_ROOT="$(cd .. && pwd)/scratch/capture_$(date -u +%Y%m%dT%H%M%SZ)_$$"
+source environments/isaac_sim/activate_newton.sh
 "$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py --mode environment \
   --last-output-file "$SNAKE_NEWTON_TASK_ROOT/environment.txt"
-"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
-  --sequence configs/sequences/S03_newton_probe_combined.yaml \
-  --previous-environment "$(cat "$SNAKE_NEWTON_TASK_ROOT/environment.txt")" \
-  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/combined.txt"
-
-# 导出仍要求 >=60s 正式和 >=10s 独立重复均通过，不能用上面的短诊断导出。
-"$SNAKE_NEWTON_PYTHON" -B scripts/export_dataset.py \
-  "$(cat "$SNAKE_NEWTON_TASK_ROOT/formal.txt")" \
-  --repeat-rollout "$(cat "$SNAKE_NEWTON_TASK_ROOT/repeat.txt")" \
-  --dataset-id 新的唯一数据集ID --task-root "$SNAKE_NEWTON_TASK_ROOT"
+IFS= read -r ENVIRONMENT_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/environment.txt"
 ```
 
-校验和分析位于所属模块，不占数据产出入口：
+## 俯仰推进和转向
 
 ```bash
-"$SNAKE_NEWTON_PYTHON" -B -m snake_vio.datasets.validation rollout \
-  "$(cat "$SNAKE_NEWTON_TASK_ROOT/combined.txt")" \
-  --report "$(cat "$SNAKE_NEWTON_TASK_ROOT/combined.txt")/validation.json"
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py --mode gait-check \
+  --sequence configs/sequences/pitch_advance.yaml \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/advance.txt"
+```
+
+将配方改为 `pitch_turn_left.yaml` 或 `pitch_turn_right.yaml` 即分别使用统一 Yaw −0.05 或 +0.05 rad。角度是每个关节的相对角，不是整机航向。Pitch 为 0.25 rad、0.5 Hz 的空间行波；完整映射位于 motion 配置中。
+
+同一配方附加 `--physics-hz 2400` 进行时间步对照；默认 1200 Hz。附加 `--gait-control hold` 检查零位静止漂移；`--duration-s` 修改记录时长。每次调用创建新记录，不覆盖前一次结果。该模式是接触运动验证，不产生已验收的双目/IMU 数据集。
+
+## S01 / S02 / S03 数据采集
+
+每个任务只保留一个正式配方。下例展示 S03 的必要阶段；S01/S02 将配方改为 `S01_newton_formal.yaml` / `S02_newton_formal.yaml`。
+
+```bash
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+  --sequence configs/sequences/S03_newton_formal.yaml --capture-stage smoke \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/smoke.txt"
+IFS= read -r SMOKE_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/smoke.txt"
+
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+  --sequence configs/sequences/S03_newton_formal.yaml --capture-stage formal \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" --previous-smoke "$SMOKE_ROLLOUT" \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/formal.txt"
+IFS= read -r FORMAL_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/formal.txt"
+
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+  --sequence configs/sequences/S03_newton_formal.yaml --capture-stage repeat \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" --previous-smoke "$SMOKE_ROLLOUT" \
+  --previous-formal "$FORMAL_ROLLOUT" \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/repeat.txt"
+IFS= read -r REPEAT_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/repeat.txt"
+
+"$SNAKE_NEWTON_PYTHON" -B scripts/export_dataset.py "$FORMAL_ROLLOUT" \
+  --repeat-rollout "$REPEAT_ROLLOUT" --dataset-id 新的唯一数据集ID \
+  --task-root "$SNAKE_NEWTON_TASK_ROOT"
+```
+
+三个阶段默认分别为 10 / 60 / 10 秒；`--duration-s` 仍受阶段限制。S03 前置环境、同合同冒烟和正式采集门禁不变。历史冻结包保持原标定；当前配方是50 mm双目版本，不代表已重新冻结。
+
+Isaac Sim 4.5 仅保留 `S01_formal.yaml`；先设置 `SNAKE_TASK_ROOT` 并按工作区 `docs/setup/isaac_sim_s01.md` 启动。使用 `--backend isaacsim45 --mode render-smoke --sequence configs/sequences/S01_formal.yaml --accept-eula` 检查渲染，随后采集仍须 `--previous-render`、阶段和正式所需的 `--previous-smoke`。只有已接受 NVIDIA EULA 时才传入该标志。
+
+## 离线校验
+
+```bash
 "$SNAKE_NEWTON_PYTHON" -B -m snake_vio.datasets.validation dataset 数据集路径
 "$SNAKE_NEWTON_PYTHON" -B -m snake_vio.datasets.validation archive 数据集路径 \
   --report "$SNAKE_NEWTON_TASK_ROOT/independent_read.json"
 "$SNAKE_NEWTON_PYTHON" -B -m snake_vio.datasets.validation repeat 冒烟路径 重复路径 \
-  --require-identical --report "$SNAKE_NEWTON_WORKSPACE/outputs/reports/报告ID/repeat.json"
-"$SNAKE_NEWTON_PYTHON" -B -m snake_vio.simulation.newton_diagnostics plot 采集路径 \
-  --output "$SNAKE_NEWTON_WORKSPACE/outputs/reports/图表ID"
-"$SNAKE_NEWTON_PYTHON" -B -m snake_vio.simulation.newton_diagnostics counterfactual \
-  --graph 图模式采集 --eager 普通模式采集 --native 原生加速度采集 \
-  --report "$SNAKE_NEWTON_WORKSPACE/outputs/reports/报告ID/counterfactual.json"
+  --require-identical --report "$SNAKE_NEWTON_TASK_ROOT/repeat_check.json"
 ```
 
-模块命令使用正式环境激活后的 PYTHONPATH（code/src）。`archive` 自动启动一个清空调用方 PYTHONPATH 的独立读取进程，项目校验代码只从冻结包加载。
-
-旧的 14 个脚本已合并、迁移或归档移除，映射和原文件保存在工作区 `outputs/reports/scripts_consolidation_20261130T115611Z/`。无重复包装器、一次性检查脚本或缓存文件留在此目录。
+读取与导出支持 `outputs/rollouts/` 及 `outputs/delivery_*/rollouts/` 下的实际记录路径。归档内 `path_mappings.json` 记录历史位置变更和明确删除的中间记录；历史元数据不会被静默重写。

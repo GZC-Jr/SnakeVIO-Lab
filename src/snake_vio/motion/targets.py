@@ -1,5 +1,6 @@
 """Targets only; actual states must always be read from the articulation."""
 import numpy as np
+from snake_vio.motion.gait import gait_from_config, sinusoid_state
 
 
 def smoothstep(value):
@@ -61,6 +62,18 @@ def excitation_entries(config):
 
 def target_state(config, names, time_s, limits, duration_s):
     """Return position, velocity and acceleration; never substitute for actual state."""
+    if config['mode'] == 'joint_traveling_wave':
+        gait = gait_from_config(config)
+        q = np.full(len(names), float(config.get('target_rad', 0.)))
+        v, a = np.zeros(len(names)), np.zeros(len(names))
+        envelope = config.get('envelope')
+        blend = envelope_state(time_s, duration_s, envelope['rest_s'], envelope['ramp_s']) if envelope else (1., 0., 0.)
+        indices = gait.resolve_joint_indices(names)
+        q[indices], v[indices], a[indices] = gait.compute_state(time_s, envelope=blend)
+        for name, value in zip(names, q):
+            if not limits[name][0] <= value <= limits[name][1]:
+                raise ValueError(f'{name}: target outside audited limits')
+        return q, v, a
     if config['mode'] != 'articulated_spatial_wave':
         raise ValueError('Analytic full-state targets require an articulated wave recipe')
     q = np.full(len(names), float(config.get('target_rad', 0.)))
@@ -71,12 +84,10 @@ def target_state(config, names, time_s, limits, duration_s):
     e, ed, edd = envelope_state(time_s, duration_s, rest, ramp)
     for entry in excitation_entries(config):
         i = names.index(entry['joint'])
-        w = 2*np.pi*entry['frequency_hz']
-        phase = w*(time_s-rest)+entry['phase_rad']
         amplitude = entry.get('direction_sign', 1)*entry['amplitude_rad']
-        q[i] = entry['offset_rad']+amplitude*e*np.sin(phase)
-        v[i] = amplitude*(ed*np.sin(phase)+w*e*np.cos(phase))
-        a[i] = amplitude*((edd-w*w*e)*np.sin(phase)+2*w*ed*np.cos(phase))
+        phase = entry['phase_rad']-2*np.pi*entry['frequency_hz']*rest
+        q[i], v[i], a[i] = sinusoid_state(time_s, neutral=entry['offset_rad'],
+            amplitude=amplitude, frequency_hz=entry['frequency_hz'], phase_rad=phase, envelope=(e, ed, edd))
     for name, value in zip(names, q):
         if not limits[name][0] <= value <= limits[name][1]:
             raise ValueError(f'{name}: target outside audited limits')
@@ -84,7 +95,7 @@ def target_state(config, names, time_s, limits, duration_s):
 
 
 def targets(config, names, time_s, limits, duration_s=None):
-    if config['mode'] == 'articulated_spatial_wave':
+    if config['mode'] in ('articulated_spatial_wave', 'joint_traveling_wave'):
         return target_state(config, names, time_s, limits, duration_s)[0]
     result = np.full(len(names), float(config.get("target_rad", 0.)))
     if config["mode"] == "sinusoid":

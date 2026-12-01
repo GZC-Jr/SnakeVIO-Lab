@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import pytest
-from snake_vio.common.io import WORKSPACE, load_yaml
+from snake_vio.common.io import WORKSPACE, load_yaml, rollout_path
 from snake_vio.datasets.newton_validation import validate_newton_evidence
 
 @pytest.fixture(scope='module')
@@ -12,8 +12,7 @@ def real_copy(tmp_path_factory):
     value = os.environ.get('SNAKE_REAL_NEWTON_TEST_ROLLOUT')
     if not value:
         pytest.skip('Set SNAKE_REAL_NEWTON_TEST_ROLLOUT to a real passing integration capture')
-    source = Path(value).resolve()
-    assert source.is_relative_to(WORKSPACE/'outputs/rollouts')
+    source = rollout_path(value)
     destination = tmp_path_factory.mktemp('real_newton')/'sequence'
     shutil.copytree(source,destination)
     return destination
@@ -59,8 +58,7 @@ def test_force_pose_gate_rejects_real_high_damping_diagnostic(tmp_path, remove_g
     value=os.environ.get('SNAKE_REAL_NEWTON_MOTION_ROLLOUT')
     if not value:
         pytest.skip('Set SNAKE_REAL_NEWTON_MOTION_ROLLOUT to the real high-damping diagnostic')
-    source=Path(value).resolve()
-    assert source.is_relative_to(WORKSPACE/'outputs/rollouts')
+    source=rollout_path(value)
     copy=tmp_path/'motion'
     shutil.copytree(source,copy)
     config=load_yaml(copy/'capture_config.yaml')

@@ -1,0 +1,55 @@
+asset: assets/robots/snake_robot/urdf/snake_robot/snake_robot.usd
+source_urdf: assets/robots/snake_robot/urdf/snake_robot.urdf
+source_of_simulation_structure: existing_usd
+prim_path: /World/envs/env_0/Snake
+articulation_root_relative: base_link
+head_relative: head_1_2
+base_relative: base_link
+world_translation_m:
+- 0.0
+- 0.0
+- 0.048
+base_constraint: free_floating_no_root_drives
+expected_usd_revolute_names:
+- joint_1_1
+- joint_1_2
+- joint_4
+- joint_5
+- joint_9
+- joint_10
+- joint_14
+- joint_15
+- joint_19
+- joint_20
+- joint_24
+- joint_25
+- joint_29
+- joint_30
+- joint_34
+mass_override:
+  base_link:
+    mass_kg: 0.001
+    diagonal_inertia_kg_m2:
+    - 1.0e-06
+    - 1.0e-06
+    - 1.0e-06
+    reason: synthetic numerical regularization for Newton import of tiny original
+      base; not hardware identification
+drive:
+  stiffness: 30.0
+  damping: 0.3
+  max_force_nm: 1.0
+  note: Synthetic uncalibrated gains; original USD masses, geometry, COM and topology
+    retained.
+solver:
+  iterations: 40
+  ls_iterations: 15
+hardware_independent_actuator_count: null
+backend: isaaclab3_newton
+self_collision: Original USD/importer filtering retained; actual Newton filters archived
+wave_tip_relative: tail_1
+wave_root_relative: head_1_2
+free_root: true
+contact:
+  friction: 0.8
+  model: isotropic Coulomb; synthetic uncalibrated parameter

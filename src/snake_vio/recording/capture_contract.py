@@ -1,6 +1,7 @@
 """A smoke/repeat must use the same actual model, sensors and motion recipe."""
 import hashlib
 import json
+import math
 from pathlib import Path
 
 
@@ -29,6 +30,44 @@ def validate_stage(config):
         raise ValueError('A diagnostic recipe cannot become formal smoke by changing stage/duration')
     elif (stage == 'formal' and duration < 60) or (stage != 'formal' and not 10 <= duration < 60):
         raise ValueError('S03 stage duration is invalid')
+
+
+def apply_capture_options(config, *, mode, capture_stage=None, duration_s=None, physics_hz=None):
+    """Resolve explicit stage/timestep overrides before provenance or a launch.
+
+    One formal recipe supplies every capture stage. Stage selection changes
+    only its label and default duration; the original model, motion, validation
+    and predecessor checks remain authoritative. Physics overrides belong to
+    the separate free-root gait diagnostic.
+    """
+    durations = {'smoke': 10., 'formal': 60., 'repeat': 10.}
+    if capture_stage is not None:
+        if mode != 'collect':
+            raise ValueError('--capture-stage is only valid with --mode collect')
+        if capture_stage not in durations:
+            raise ValueError('Capture stage must be smoke, formal or repeat')
+        if config['sequence_id'] not in ('S01', 'S02', 'S03'):
+            raise ValueError('Capture stages require an S01, S02 or S03 recipe')
+        config['capture_stage'] = capture_stage
+        config['duration_s'] = durations[capture_stage]
+    if duration_s is not None:
+        config['duration_s'] = duration_s
+    duration = config['duration_s']
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError('Capture duration must be finite and positive')
+    stage = config.get('capture_stage')
+    if mode == 'collect' and stage in durations:
+        if stage == 'formal' and duration < 60:
+            raise ValueError('Formal stage requires at least 60 seconds')
+        if stage != 'formal' and not 10 <= duration < 60:
+            raise ValueError('Smoke/repeat stages require at least 10 and fewer than 60 seconds')
+    if physics_hz is not None:
+        if mode != 'gait-check':
+            raise ValueError('--physics-hz is only valid with --mode gait-check')
+        if type(physics_hz) is not int or physics_hz <= 0:
+            raise ValueError('--physics-hz must be a positive integer')
+        config['simulation']['physics_hz'] = physics_hz
+    return config
 
 
 def capture_contract(config):

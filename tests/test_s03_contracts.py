@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import numpy as np
 import pytest
-from snake_vio.common.io import CODE, WORKSPACE, load_sequence, load_yaml
+from snake_vio.common.io import CODE, WORKSPACE, load_sequence, load_yaml, rollout_path
 from snake_vio.motion.targets import target_state, envelope_state
 from snake_vio.motion.topology import audit_wave_topology, check_wave_mapping
 from snake_vio.datasets.s03_validation import analyze_waves, validate_s03
@@ -16,7 +16,9 @@ from snake_vio.recording.schedule import Schedule
 
 
 def recipe():
-    return load_sequence(CODE/'configs/sequences/S03_newton_smoke.yaml')
+    config = load_sequence(CODE/'configs/sequences/S03_newton_formal.yaml')
+    config.update(capture_stage='smoke', duration_s=10)
+    return config
 
 
 def waveform():
@@ -75,7 +77,9 @@ def test_omitted_group_cannot_hide_missing_actuation():
 
 
 def test_diagnostic_cannot_be_promoted_by_stage_and_duration():
-    c=load_sequence(CODE/'configs/sequences/S03_newton_probe_combined.yaml')
+    c=recipe()
+    c.update(capture_stage='integration', duration_s=3)
+    c['motion'].update(diagnostic=True, recipe_id='test_diagnostic')
     validate_stage(c)
     for stage,duration in [('smoke',10),('formal',60),('repeat',10)]:
         d=copy.deepcopy(c);d.update(capture_stage=stage,duration_s=duration)
@@ -101,7 +105,7 @@ def test_content_contract_binds_models_motion_calibration_thresholds_and_dirty_s
 def real_s03(tmp_path_factory):
     value=os.environ.get('SNAKE_REAL_S03_TEST_ROLLOUT')
     if not value:pytest.skip('Requires a real passing S03 smoke')
-    p=Path(value).resolve();assert p.is_relative_to(WORKSPACE/'outputs/rollouts')
+    p=rollout_path(value)
     dest=tmp_path_factory.mktemp('real_s03')/'sequence';shutil.copytree(p,dest)
     return dest
 

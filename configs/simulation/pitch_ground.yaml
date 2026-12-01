@@ -1,0 +1,27 @@
+isaaclab_release: v3.0.0
+physics: newton_mjwarp
+renderer: newton_renderer
+visualizer: none
+physics_hz: 1200
+joint_hz: 100
+gt_hz: 200
+gravity_world_m_s2:
+- 0.0
+- 0.0
+- -9.81
+warmup_s: 2
+seed: 42
+png_compression_level: 1
+max_wall_seconds: 1800
+acceleration_export: implicitfast_integrator
+solver:
+  iterations: 60
+  ls_iterations: 50
+  njmax: 1024
+  nconmax: 256
+  use_mujoco_cpu: false
+  tolerance: 1.0e-05
+  integrator: implicitfast
+  disable_sensors: true
+  use_mujoco_contacts: true
+deterministic_mode: run_to_run

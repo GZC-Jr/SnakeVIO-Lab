@@ -8,16 +8,16 @@ import signal
 import subprocess
 import sys
 import time
-from snake_vio.common.io import CODE, WORKSPACE, inside, load_sequence, load_yaml, new_output, write_json, write_yaml
+from snake_vio.common.io import CODE, WORKSPACE, inside, load_sequence, load_yaml, new_output, rollout_path, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence
-from snake_vio.recording.capture_contract import contract_sha256, runtime_inputs, validate_stage
+from snake_vio.recording.capture_contract import apply_capture_options, contract_sha256, runtime_inputs, validate_stage
 from snake_vio.recording.provenance import snapshot, seal_rollout
 
 
 def previous_valid(path, minimum, config=None, required_stage=None):
     if path is None:
         raise ValueError('A previous passing rollout is required for this stage')
-    path=inside(path,WORKSPACE/'outputs/rollouts')
+    path=rollout_path(path)
     result=validate_sequence(path)
     if not result['passed'] or result['duration_s']<minimum:
         raise ValueError(f'Previous rollout must pass and contain at least {minimum} seconds: {result["errors"][:5]}')
@@ -36,9 +36,19 @@ def _newton_preconditions(args,config,parser):
     if args.mode=='render-smoke':parser.error('Newton uses --mode environment for the renderer/physics check')
     if args.mode=='environment':return
     if args.previous_environment is None:parser.error('--previous-environment is required')
-    previous=inside(args.previous_environment,WORKSPACE/'outputs/rollouts')
+    previous=rollout_path(args.previous_environment)
     if json.loads((previous/'isaaclab_result.json').read_text()).get('status')!='PASS' or json.loads((previous/'process.json').read_text()).get('exit_code')!=0:
         parser.error('Environment smoke must complete successfully')
+    if args.mode == 'gait-check':
+        if (not config['robot'].get('free_root') or config['robot'].get('carrier')
+                or config['motion']['mode'] != 'joint_traveling_wave'
+                or config.get('capture_stage') != 'gait_diagnostic'):
+            parser.error('gait-check requires a free-root travelling-wave diagnostic recipe')
+        config['gait_control'] = args.gait_control
+        config['preconditions'] = {'environment_rollout': str(previous)}
+        return
+    if config['motion']['mode'] == 'joint_traveling_wave':
+        parser.error('Use --mode gait-check for ground-gait diagnostics; these are not frozen S03 captures')
     validate_stage(config)
     if config['sequence_id']=='S03':
         config['runtime_inputs_sha256']=runtime_inputs(CODE)
@@ -59,7 +69,7 @@ def _isaac_preconditions(args,config,parser):
     if args.mode=='environment':parser.error('Isaac Sim uses --mode render-smoke')
     if args.mode=='collect':
         if args.previous_render is None:parser.error('Collection requires a successful --previous-render rollout')
-        previous=inside(args.previous_render,WORKSPACE/'outputs/rollouts')
+        previous=rollout_path(args.previous_render)
         if json.loads((previous/'status.json').read_text()).get('state')!='render_verified' or json.loads((previous/'process.json').read_text()).get('returncode')!=0:
             parser.error('Previous single-camera rendering did not pass')
         if config['duration_s']>10:
@@ -104,9 +114,15 @@ def _supervise(command,output,timeout_s,expected_state,*,newton,environment=None
 def main(argv=None):
     parser=argparse.ArgumentParser(description='Generate real stereo/IMU/encoder/GT rollouts; Newton is the default backend.')
     parser.add_argument('--backend',choices=['auto','newton','isaacsim45'],default='auto')
-    parser.add_argument('--mode',choices=['environment','render-smoke','collect'],default='collect')
+    parser.add_argument('--mode',choices=['environment','render-smoke','collect','gait-check'],default='collect')
+    parser.add_argument('--gait-control',choices=['wave','hold'],default='wave',
+        help='gait-check: compare the driven wave with a neutral-joint contact baseline')
     parser.add_argument('--sequence',type=Path)
+    parser.add_argument('--capture-stage',choices=['smoke','formal','repeat'],
+        help='collect: reuse the formal recipe with a default duration of 10/60/10 seconds')
     parser.add_argument('--duration-s',type=float)
+    parser.add_argument('--physics-hz',type=int,
+        help='gait-check only: positive integer physics rate for a timestep comparison')
     for name in ('environment','render','smoke','formal'):parser.add_argument('--previous-'+name,type=Path)
     parser.add_argument('--last-output-file',type=Path)
     parser.add_argument('--output-root',type=Path,default=WORKSPACE/'outputs/rollouts')
@@ -114,12 +130,18 @@ def main(argv=None):
     parser.add_argument('--gpu',type=int,help='Isaac Sim GPU index; Newton uses SNAKE_NEWTON_GPU')
     parser.add_argument('--accept-eula',action='store_true')
     args=parser.parse_args(argv)
-    sequence=args.sequence or CODE/('configs/sequences/S01_smoke.yaml' if args.backend=='isaacsim45' else 'configs/sequences/S01_newton_smoke.yaml')
+    sequence=args.sequence or CODE/('configs/sequences/S01_formal.yaml' if args.backend=='isaacsim45' else 'configs/sequences/S01_newton_formal.yaml')
     config=load_sequence(sequence)
     backend='newton' if config['simulation'].get('physics')=='newton_mjwarp' else 'isaacsim45'
     if args.backend!='auto' and args.backend!=backend:parser.error('Requested backend differs from the sequence simulation configuration')
-    if args.duration_s is not None:config['duration_s']=args.duration_s
+    try:
+        apply_capture_options(config,mode=args.mode,capture_stage=args.capture_stage,
+                              duration_s=args.duration_s,physics_hz=args.physics_hz)
+    except ValueError as error:
+        parser.error(str(error))
     newton=backend=='newton'
+    if args.mode == 'gait-check' and not newton:
+        parser.error('gait-check requires the Newton backend')
     if newton:
         if args.gpu is not None:parser.error('Select Newton GPU with SNAKE_NEWTON_GPU before activating the environment')
         _newton_preconditions(args,config,parser)
@@ -137,14 +159,16 @@ def main(argv=None):
     write_json(output/'status.json',{'state':'starting','mode':args.mode})
     print(output,flush=True)
     if newton:
-        module='snake_vio.simulation.newton_environment' if args.mode=='environment' else 'snake_vio.recording.newton_capture'
+        module=('snake_vio.simulation.newton_environment' if args.mode=='environment' else
+                'snake_vio.simulation.newton_gait' if args.mode=='gait-check' else 'snake_vio.recording.newton_capture')
         command=['bash',str(CODE/'environments/isaac_sim/run_newton.sh'),str(output),'-m',module,'--output',str(output)]
-        expected='environment_passed' if args.mode=='environment' else 'captured';environment=None
+        expected='environment_passed' if args.mode=='environment' else 'gait_checked' if args.mode=='gait-check' else 'captured';environment=None
     else:
         write_json(output/'launch.json',{'argv':list(argv) if argv is not None else sys.argv[1:],'git_commit':source['git_commit'],'explicit_eula_flag':True,'wall_timeout_s':args.timeout_s or 900})
         command=['bash',str(CODE/'environments/isaac_sim/run.sh'),'-m','snake_vio.recording.capture','--mode',args.mode,
             '--output',str(output),'--sequence',str(inside(sequence,CODE)),'--gpu',str(args.gpu if args.gpu is not None else config['simulation'].get('gpu_index',7))]
         if args.duration_s is not None:command+=['--duration-s',str(args.duration_s)]
+        if args.capture_stage is not None:command+=['--capture-stage',args.capture_stage]
         environment=dict(os.environ,OMNI_KIT_ACCEPT_EULA='YES',SNAKE_RUN_CWD=os.environ['SNAKE_TASK_ROOT'])
         expected='render_verified' if args.mode=='render-smoke' else 'captured'
     return _supervise(command,output,args.timeout_s or (2400 if newton else 900),expected,newton=newton,environment=environment)

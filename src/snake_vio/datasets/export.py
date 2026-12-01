@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import uuid
-from snake_vio.common.io import WORKSPACE, inside, load_yaml, write_json, write_yaml
+from snake_vio.common.io import WORKSPACE, inside, rollout_path, load_yaml, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence, validate_dataset
 from snake_vio.recording.capture_contract import contract_sha256
 import numpy as np
@@ -24,8 +24,8 @@ def calibration_equal(left, right):
 def export_dataset(source, repeat, dataset_id, task_root):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", dataset_id):
         raise ValueError("Dataset ID must contain only letters, digits, underscore and hyphen")
-    source = inside(source, WORKSPACE / "outputs/rollouts")
-    repeat = inside(repeat, WORKSPACE / "outputs/rollouts")
+    source = rollout_path(source)
+    repeat = rollout_path(repeat)
     if source == repeat:
         raise ValueError("Independent repeated capture is required")
     formal_check, repeat_check = validate_sequence(source), validate_sequence(repeat)

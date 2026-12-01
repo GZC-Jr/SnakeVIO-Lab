@@ -1,4 +1,4 @@
-name: synthetic_smoke
+name: synthetic_isaacsim45
 synthetic: true
 calibration_source: explicitly_configured_simulation
 resolution: [640, 480]

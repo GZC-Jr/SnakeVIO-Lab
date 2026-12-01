@@ -30,7 +30,7 @@ def test_slide_position_velocity_acceleration_are_consistent():
 
 
 def test_multiple_joint_phases_and_zero_boundary_excitation():
-    cfg=load_sequence(CODE/'configs/sequences/S02_newton_smoke.yaml')['motion']
+    cfg=load_sequence(CODE/'configs/sequences/S02_newton_formal.yaml')['motion']
     names=['synthetic_slide_y','synthetic_pitch_y','joint_1_2']
     limits={n:(-.1,.7) for n in names}
     assert targets(cfg,names,0,limits,10)==pytest.approx([0,0,0])
@@ -53,7 +53,8 @@ def test_mixed_scalar_mapping_preserves_meters_and_actual_order():
 
 
 def test_restart_contract_allows_duration_but_rejects_changed_motion_and_thresholds():
-    a=load_sequence(CODE/'configs/sequences/S02_newton_smoke.yaml')
+    a=load_sequence(CODE/'configs/sequences/S02_newton_formal.yaml')
+    a['duration_s']=10
     b=load_sequence(CODE/'configs/sequences/S02_newton_formal.yaml')
     assert contract_sha256(a)==contract_sha256(b)
     for path in [('motion','slide','speed_m_s'),('validation','max_force_pose_fd_rmse_m_s2')]:
@@ -69,8 +70,8 @@ def s02_copy(tmp_path_factory):
     value=os.environ.get('SNAKE_REAL_S02_TEST_ROLLOUT')
     if not value:
         pytest.skip('Requires a real S02 passing rollout')
-    source=Path(value).resolve()
-    assert 'outputs/rollouts' in str(source)
+    from snake_vio.common.io import rollout_path
+    source=rollout_path(value)
     dest=tmp_path_factory.mktemp('s02_corruption')/'sequence'
     shutil.copytree(source,dest)
     return dest

@@ -28,7 +28,7 @@ def test_schedule_counts_and_long_run_rounding():
         Schedule(600, {"camera": 30}, 0.031)
 
 
-@pytest.mark.parametrize('sequence', ['S01_smoke.yaml','S01_newton_smoke.yaml'])
+@pytest.mark.parametrize('sequence', ['S01_formal.yaml','S01_newton_formal.yaml'])
 def test_optical_baseline_and_installed_gravity(sequence):
     config = load_sequence(CODE / 'configs/sequences' / sequence)['sensors']
     R = np.asarray(config["R_head_optical"])
@@ -98,7 +98,9 @@ def test_missing_capture_and_malformed_csv_fail_closed(tmp_path):
 
 def test_export_refuses_failed_captures(tmp_path, monkeypatch):
     import snake_vio.datasets.export as exporter
+    import snake_vio.common.io as io
     monkeypatch.setattr(exporter, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(io, "WORKSPACE", tmp_path)
     source = tmp_path / 'outputs/rollouts/offline_fixture_source'
     repeat = tmp_path / 'outputs/rollouts/offline_fixture_repeat'
     source.mkdir(parents=True)

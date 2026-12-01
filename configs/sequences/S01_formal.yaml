@@ -1,8 +1,8 @@
 sequence_id: S01
 purpose: formal_static
 duration_s: 60
-robot: configs/robot/snake_usd_smoke.yaml
-sensors: configs/sensors/synthetic_smoke.yaml
+robot: configs/robot/snake_isaacsim45.yaml
+sensors: configs/sensors/synthetic_isaacsim45.yaml
 simulation: configs/simulation/isaac_4_5_headless.yaml
 motion: configs/motion/static_hold.yaml
 scene: configs/scenes/local_texture_room.yaml
