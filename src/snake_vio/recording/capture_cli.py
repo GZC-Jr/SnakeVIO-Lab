@@ -12,7 +12,7 @@ import sys
 import time
 from snake_vio.common.io import CODE, WORKSPACE, inside, load_sequence, load_yaml, new_output, rollout_path, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence
-from snake_vio.recording.capture_contract import apply_capture_options, contract_sha256, is_ground_capture, runtime_inputs, validate_stage
+from snake_vio.recording.capture_contract import apply_capture_options, contract_sha256, has_ground_capture_evidence, is_ground_capture, runtime_inputs, validate_ground_diagnostic_contract, validate_stage
 from snake_vio.recording.provenance import snapshot, seal_rollout
 
 
@@ -76,6 +76,9 @@ def _newton_preconditions(args,config,parser):
                 or config.get('capture_stage') != 'gait_diagnostic'):
             parser.error('gait-check requires a free-root travelling-wave diagnostic recipe')
         config['gait_control'] = args.gait_control
+        if has_ground_capture_evidence(config):
+            validate_ground_diagnostic_contract(config, require_adapted=False)
+            config['runtime_inputs_sha256'] = runtime_inputs(CODE)
         config['preconditions'] = {'environment_rollout': str(previous)}
         return
     ground = is_ground_capture(config)
@@ -123,7 +126,7 @@ def _supervise(command,output,timeout_s,expected_state,*,newton,environment=None
     expected_inputs = None
     if newton and (output/'capture_config.yaml').is_file():
         capture=load_yaml(output/'capture_config.yaml')
-        if is_ground_capture(capture):
+        if has_ground_capture_evidence(capture):
             expected_inputs=capture.get('runtime_inputs_sha256',{})
     def source_check():
         actual=runtime_inputs(CODE)

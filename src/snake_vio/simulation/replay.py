@@ -28,6 +28,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from snake_vio.common.io import WORKSPACE, inside, rollout_path
 from snake_vio.recording.schedule import Schedule
+from snake_vio.simulation.newton_scene import room_boxes
 
 
 def sha256(path):
@@ -366,22 +367,34 @@ def build_room(spec, room):
         spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX, pos=position,
                                size=(np.asarray(size) / 2).tolist(), rgba=[*color, 1],
                                contype=0, conaffinity=0)
-    box("floor", [0, 0, -.025], room["floor_size_m"], [.3, .3, .3])
-    tile = room["checker_tile_m"]
-    ny, nz = [round(room[key] / tile) for key in ("checker_y_extent_m", "checker_z_extent_m")]
-    for iy in range(ny):
-        for iz in range(nz):
-            color = [.8, .75, .6] if (iy + iz) % 2 else [.035, .05, .065]
-            box(f"wall_{iy}_{iz}", [room["wall_x_m"], (iy - ny / 2 + .5) * tile, (iz + .5) * tile],
-                [.02, tile, tile], color)
-    for index, obj in enumerate(room["cubes"]):
-        box(f"object_{index}", obj["position"], obj["scale"], obj["color"])
+    resolved = room_boxes(room)
+    for item in resolved:
+        box(item['name'], item['position'], item['size'], item['color'])
     # Local OpenGL illumination; scene geometry/colors reproduce the saved room.
     spec.worldbody.add_light(name="key", pos=[-1, -1, 2], dir=[1., .3, -1],
                              type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True, diffuse=[.6, .6, .6],
                              ambient=[.3, .3, .3], specular=[.05, .05, .05])
     spec.worldbody.add_light(name="fill", pos=[1, 1, 1], dir=[-1, -1, -1],
                              type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False, diffuse=[.25, .25, .25])
+    return resolved
+
+
+def archive_replay_sources(output):
+    """Preserve every loaded project dependency, including shared room parsing."""
+    sources = {}
+    for name, module in sorted(sys.modules.items()):
+        filename = getattr(module, '__file__', None)
+        if not name.startswith('snake_vio.') or filename is None or not filename.endswith('.py'):
+            continue
+        source = Path(filename).resolve()
+        relative = Path('source').joinpath(*name.split('.')).with_suffix('.py')
+        if source.name == '__init__.py':
+            relative = Path('source').joinpath(*name.split('.')) / '__init__.py'
+        target = output / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        sources[name] = {'path': str(relative), 'sha256': sha256(target)}
+    return sources
 
 
 def fixed_cameras(spec, poses, local_bounds, width, height):
@@ -549,7 +562,14 @@ def main(argv=None):
     spec.option.disableflags = int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
     print("Importing archived visual meshes and saved room...", flush=True)
     mesh_info, local_bounds = import_visuals(spec, usd_path, body_paths)
-    build_room(spec, config["scene"])
+    resolved_room = build_room(spec, config["scene"])
+    native_room_path = rollout / 'scene_visuals.json'
+    if native_room_path.is_file():
+        native_room = json.loads(native_room_path.read_text())
+        native_boxes = [{key: value for key, value in item.items() if key != 'actual_materials'}
+                        for item in native_room['boxes']]
+        if native_boxes != resolved_room:
+            raise ValueError('Replay room geometry/colors differ from archived native scene evidence')
     observers, bounds = fixed_cameras(spec, poses, local_bounds, width, height)
     head_path = config["robot"]["prim_path"] + "/" + config["robot"]["head_relative"]
     head_id = body_paths.index(head_path)
@@ -586,7 +606,7 @@ def main(argv=None):
         for eye, entries in enumerate(native["cameras"]):
             source_files.update({f"cam{eye}_image_{i}": {key: entry[key] for key in ("path", "sha256", "rgb_sha256")}
                                  for i, entry in enumerate(entries)})
-    for relative in ("gait_states.npz", "calibration/stereo.yaml", "metadata.yaml", "gait_metadata.json",
+    for relative in ("gait_states.npz", "calibration/stereo.yaml", "metadata.yaml", "gait_metadata.json", "scene_visuals.json",
                      "groundtruth/camera_pose.csv", "groundtruth/camera1_pose.csv"):
         path = rollout / relative
         if path.is_file():
@@ -599,10 +619,17 @@ def main(argv=None):
             source_validations[name] = {"file": name, "passed": result.get("passed"), "errors": result.get("errors", [])}
             source_files[f"source_{name}"] = {"path": str(path), "sha256": sha256(path)}
     source_validation = source_validations.get("validation.json", source_validations.get("gait_validation.json"))
+    replay_sources = archive_replay_sources(output)
+    import PIL
+    import scipy
     manifest = {"completed": False, "source_rollout": str(rollout), "inputs": source_files,
         "source_validation": source_validation, "source_validations": source_validations,
         "script_sha256": sha256(Path(__file__)), "renderer": "MuJoCo OpenGL EGL; archived USD visual geometry",
-        "versions": {"mujoco": mujoco.__version__, "numpy": np.__version__},
+        "versions": {"python": sys.version, "mujoco": mujoco.__version__, "numpy": np.__version__,
+            "scipy": scipy.__version__, "pillow": PIL.__version__, "usd": list(Usd.GetVersion()),
+            **{name: subprocess.run([name, '-version'], check=True, text=True, capture_output=True).stdout.splitlines()[0]
+               for name in ('ffmpeg', 'ffprobe')}},
+        "project_sources": replay_sources,
         "source_rgb_recorded": config.get("record_sensors", True), "stereo_source": args.stereo_source,
         "panel_sources": {name: ("original native captured RGB" if native is not None and name.startswith("cam")
             else "offline rendering of recorded body GT") for name in names},
@@ -611,6 +638,8 @@ def main(argv=None):
         "native_frame_duplication_or_interpolation": False if native is not None else None,
         "camera_pose_source": "actual native image camera GT" if native is not None else "body GT and configured synthetic mount",
         "scene": config["scene"],
+        "resolved_room_geometry_and_colors": resolved_room,
+        "native_room_material_readback_verified": native_room_path.is_file(),
         "lighting": "GT panels use OpenGL key/fill; native RGB keeps the original capture lighting",
         "stereo_shadows": "original capture" if native is not None else False,
         "meshes": mesh_info, "body_order": body_paths, "robot_world_bounds": bounds,

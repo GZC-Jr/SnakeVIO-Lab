@@ -17,6 +17,7 @@ import warp as wp
 
 from snake_vio.common.geometry import pose_matrix
 from snake_vio.common.io import write_json, write_yaml
+from snake_vio.recording.capture_contract import GROUND_DIAGNOSTIC_EVIDENCE, is_ground_capture
 from snake_vio.sensors.projection_check import check_red_cube
 from snake_vio.simulation.newton_coordinates import free_root_mapping
 
@@ -126,7 +127,8 @@ class GroundCaptureEvidence:
                  'joint': simulation['joint_hz'], 'gt': simulation['gt_hz']}
         self.metadata = {
             'schema_version': 4, 'backend': 'isaaclab3_newton', 'real_simulation': True,
-            'capture_contract_id': config['capture_contract_id'], 'sequence_id': config['sequence_id'],
+            'capture_contract_id': config['capture_contract_id'] if is_ground_capture(config) else GROUND_DIAGNOSTIC_EVIDENCE,
+            'sequence_id': config['sequence_id'],
             'capture_stage': config['capture_stage'], 'duration_s': config['duration_s'],
             'capture_process_pid': os.getpid(), 'capture_completed': False,
             'synthetic_calibration': True, 'synthetic_motion': False,
@@ -169,6 +171,14 @@ class GroundCaptureEvidence:
             'payload_checksums_required': True,
             'execution_mode': {'requested_cuda_graph': simulation.get('use_cuda_graph', True),
                 'actual_graph_present_after_warmup': self.manager._graph is not None}}
+        if config.get('capture_profile'):
+            self.metadata['capture_profile'] = dict(config['capture_profile'])
+            self.metadata['task_motion_validation'] = config['task_motion_validation']
+        if config.get('texture_validation'):
+            self.metadata['texture_validation'] = config['texture_validation']
+        if not is_ground_capture(config):
+            self.metadata.update(freeze_eligible=False, evidence_role='native sensor diagnostic only',
+                                 diagnostic_origin=config.get('diagnostic_origin'))
         recorder.add('trace', 'sampling/camera_trace.csv', ['timestamp_ns', 'camera', 'physics_step', 'sdk_frame', 'render_call_id', 'solver_time_s'])
         recorder.add('imu_state', 'imu0/state.csv', ['timestamp_ns', 'physics_step']+
             [f'{kind}_{a}' for kind in ('v_com_w', 'omega_w', 'a_com_w', 'alpha_w') for a in 'xyz'])

@@ -14,7 +14,8 @@ from scipy.spatial.transform import Rotation
 
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.capture_contract import (
-    GROUND_CAPTURE_CONTRACT, contract_sha256, validate_ground_contract,
+    GROUND_DIAGNOSTIC_EVIDENCE, contract_sha256, is_profiled_ground_capture,
+    validate_ground_contract, validate_ground_diagnostic_contract,
 )
 
 
@@ -34,6 +35,31 @@ def _same_poses(left, right):
     angles = (Rotation.from_quat(left[..., 3:].reshape(-1, 4)).inv()
               * Rotation.from_quat(right[..., 3:].reshape(-1, 4))).magnitude()
     return np.allclose(left[..., :3], right[..., :3], atol=1e-7, rtol=0) and bool(np.max(angles) <= 1e-6)
+
+
+def validate_fast_baseline(path, config):
+    """Recompute the declared baseline without following its historical path."""
+    from snake_vio.recording.capture_contract import FAST_BASELINE_ARCHIVED_PATH
+    reference = config['task_motion_validation']['baseline_reference']
+    file = Path(path)/FAST_BASELINE_ARCHIVED_PATH
+    if hashlib.sha256(file.read_bytes()).hexdigest() != reference['gait_states_sha256']:
+        return ['USD v2 archived fast-motion baseline SHA-256 differs'], {}
+    with np.load(file, allow_pickle=False) as archive:
+        time_s, com = archive['time_s'], archive['com_world_m']
+    errors, stats = [], {'source_rollout_id': reference['source_rollout_id'],
+                        'direction_world_xy': [1., 0.], 'external_source_path_used': False}
+    if (time_s.ndim != 1 or com.shape != (len(time_s), 3) or not np.isfinite(time_s).all()
+            or not np.isfinite(com).all() or not np.all(np.diff(time_s) > 0)
+            or time_s[0] > .02 or time_s[-1] < 60):
+        return ['USD v2 fast-motion baseline is not a complete finite 60-second measured trace'], stats
+    for label in ('common', 'screen'):
+        start, end = config['task_motion_validation'][label+'_window_s']
+        speed = float((np.interp(end, time_s, com[:, 0])-np.interp(start, time_s, com[:, 0]))/(end-start))
+        stats[label+'_speed_m_s'] = speed
+        if abs(speed-reference[label+'_speed_m_s']) > 1e-9:
+            errors.append('USD v2 archived fast-motion baseline '+label+' speed differs')
+    stats['passed'] = not errors
+    return errors, stats
 
 
 def validate_physics_acceleration(path, meta, config, schedule):
@@ -83,7 +109,7 @@ def validate_physics_acceleration(path, meta, config, schedule):
     return errors, {'physics_acceleration_crosscheck': stats}
 
 
-def validate_ground_evidence(path, meta, config, model, schedule):
+def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=False):
     """Require source topology, complete sensor timing, and measured contacts."""
     from snake_vio.motion.kinematics import UrdfKinematics
     from snake_vio.simulation.newton_gait import gait_statistics
@@ -93,17 +119,37 @@ def validate_ground_evidence(path, meta, config, model, schedule):
     def require(value, message):
         if not value:
             errors.append(message)
-    validate_ground_contract(config)
-    require(meta.get('capture_contract_id') == GROUND_CAPTURE_CONTRACT,
+    (validate_ground_diagnostic_contract if diagnostic else validate_ground_contract)(config)
+    profiled = is_profiled_ground_capture(config) or (diagnostic and bool(config.get('capture_profile')))
+    expected_contract = GROUND_DIAGNOSTIC_EVIDENCE if diagnostic else config['capture_contract_id']
+    require(meta.get('capture_contract_id') == expected_contract,
             'USD v2 metadata lacks the explicit model/motion capture contract')
+    if diagnostic:
+        require(meta.get('freeze_eligible') is False and meta.get('evidence_role') == 'native sensor diagnostic only',
+                'USD v2 diagnostic metadata cannot claim formal freeze eligibility')
+        stats['diagnostic_evidence'] = {'acceptance_scope': 'native timing/sensors/GT and declared motion; not formal capture',
+                                      'freeze_eligible': False}
+    if profiled:
+        require(meta.get('capture_profile') == config['capture_profile']
+                and meta.get('task_motion_validation') == config['task_motion_validation'],
+                'USD v2 model/motion/scene profile or task acceptance differs from acquisition metadata')
+        if config['capture_profile']['motion'] == 'fast_forward':
+            baseline_errors, baseline_stats = validate_fast_baseline(path, config)
+            errors.extend(baseline_errors)
+            stats['fast_baseline'] = baseline_stats
+    if is_profiled_ground_capture(config) or diagnostic:
+        from snake_vio.datasets.visual_validation import validate_profile_visuals
+        visual_errors, visual_stats = validate_profile_visuals(path, config, diagnostic=diagnostic)
+        errors.extend(visual_errors)
+        stats.update(visual_stats)
     require(meta.get('capture_stage') == config['capture_stage'], 'USD v2 capture stage metadata differs')
     require(meta.get('deterministic_mode') == 'not_guaranteed'
             and meta.get('repeatability_claim') == 'tolerance_based_independent_restart',
             'USD v2 sensor mode must declare tolerance repeatability without deterministic claims')
     require(meta.get('payload_checksums_required') is True, 'USD v2 native evidence must be sealed')
     require(bool(meta.get('native_imu_implementation')), 'USD v2 native IMU implementation provenance is missing')
-    require(json.loads((path/'status.json').read_text()).get('state') == 'captured',
-            'USD v2 record did not complete formal sensor capture')
+    require(json.loads((path/'status.json').read_text()).get('state') == ('gait_checked' if diagnostic else 'captured'),
+            'USD v2 record did not complete its declared sensor capture/diagnostic stage')
     runtime_file = path/'runtime_inputs_validation.json'
     runtime_check = json.loads(runtime_file.read_text()) if runtime_file.is_file() else {}
     require(runtime_check.get('passed') is True
@@ -140,7 +186,7 @@ def validate_ground_evidence(path, meta, config, model, schedule):
     expected_counts = {key: schedule.count(key) for key in ('camera', 'imu', 'joint', 'gt')}
     require(meta.get('expected_counts') == expected_counts, 'USD v2 expected sample counts differ')
     require(meta.get('preconditions') == config.get('preconditions')
-            and config.get('preconditions', {}).get('capture_contract_sha256') == contract_sha256(config),
+            and (diagnostic or config.get('preconditions', {}).get('capture_contract_sha256') == contract_sha256(config)),
             'USD v2 predecessor/runtime content contract differs')
     if 'configuration_override' in config:
         override = config['configuration_override']
@@ -216,6 +262,12 @@ def validate_ground_evidence(path, meta, config, model, schedule):
     measured = np.asarray([[by_body[name][stamp] for name in model['body_paths']] for stamp in times])
     require(_same_poses(states['body_pose_xyzw'], measured),
             'USD v2 gait states differ from full body ground truth')
+    if is_profiled_ground_capture(config) or diagnostic:
+        from snake_vio.datasets.ground_kinematics import dynamic_camera_fk, read_camera_poses
+        fk_errors, fk_stats = dynamic_camera_fk(config, model, original, states['joint_position_rad'],
+                                               measured, read_camera_poses(path, times))
+        errors.extend(fk_errors)
+        stats['dynamic_camera_fk'] = fk_stats
     head_index = model['body_paths'].index(root)
     for key in ('base_pose_xyzw', 'head_pose_xyzw'):
         require(_same_poses(states[key], measured[:, head_index]),
@@ -262,6 +314,10 @@ def validate_ground_evidence(path, meta, config, model, schedule):
     errors.extend('USD v2 motion: '+message for message in movement['errors'])
     stored = json.loads((path/'gait_validation.json').read_text())
     require(stored.get('passed') == movement['passed'], 'USD v2 archived/recomputed motion acceptance differs')
+    if profiled:
+        require(movement.get('task_motion', {}).get('passed') is True
+                and stored.get('task_motion') == movement.get('task_motion'),
+                'USD v2 task motion acceptance is absent or differs from complete recomputation')
     stats['ground_motion'] = movement
     more_errors, more_stats = validate_physics_acceleration(path, meta, config, schedule)
     errors.extend(more_errors)
@@ -367,3 +423,56 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
         errors.append(f'{type(exc).__name__}: {exc}')
     result['passed'] = not errors
     return result
+
+
+def compare_ground_restart_set(source, repeats, *, sequence_checks=None):
+    """The profiled contract requires two distinct complete process restarts."""
+    from snake_vio.recording.capture_contract import required_ground_repeats
+    from snake_vio.datasets.validation import validate_sequence
+    source = Path(source).resolve()
+    repeats = [Path(path).resolve() for path in repeats]
+    config = load_yaml(source/'capture_config.yaml')
+    errors, comparisons, process_evidence = [], {}, []
+    paths = [source, *repeats]
+    if len(repeats) != required_ground_repeats(config) or len(set(paths)) != len(paths):
+        errors.append('USD v2 profiled freeze requires two distinct complete independent repeats')
+    if len({path.name for path in repeats}) != len(repeats):
+        errors.append('USD v2 independent repeat IDs are duplicated')
+    checks = sequence_checks if sequence_checks is not None else [validate_sequence(path) for path in paths]
+    if len(checks) != len(paths):
+        errors.append('USD v2 restart validation count differs')
+    else:
+        for path, check in zip(repeats, checks[1:]):
+            comparison = compare_ground_restarts(source, path, sequence_checks=[checks[0], check])
+            comparisons[path.name] = comparison
+            errors.extend(comparison['errors'])
+    try:
+        metadata = [load_yaml(path/'metadata.yaml') for path in paths]
+        processes = [json.loads((path/'process.json').read_text()) for path in paths]
+        from datetime import datetime
+        process_evidence = [{
+            'role': 'formal' if index == 0 else f'repeat{index}', 'rollout_id': path.name,
+            'capture_python_pid': meta['capture_process_pid'], 'launcher_child_pid': process['child_pid'],
+            'supervisor_pid': process['supervisor_pid'], 'command': process['command'],
+            'started_utc': process['started_utc'], 'finished_utc': process['finished_utc'],
+            'exit_code': process['exit_code'], 'returncode': process['returncode'],
+            'timed_out': process['timed_out'],
+            'launcher_note': 'Supervisor child is the bwrap launcher; native Python PID may differ',
+        } for index, (path, meta, process) in enumerate(zip(paths, metadata, processes))]
+        if (len({meta['capture_process_pid'] for meta in metadata}) != len(paths)
+                or len({process['child_pid'] for process in processes}) != len(paths)
+                or len({process['started_utc'] for process in processes}) != len(paths)
+                or any(type(row[key]) is not int or row[key] <= 0 for row in process_evidence
+                       for key in ('capture_python_pid', 'launcher_child_pid', 'supervisor_pid'))
+                or any(not row['command'] or row['exit_code'] != 0 or row['returncode'] != 0
+                       or row['timed_out'] is not False
+                       or datetime.fromisoformat(row['finished_utc']) <= datetime.fromisoformat(row['started_utc'])
+                       for row in process_evidence)):
+            errors.append('USD v2 repeats do not identify three distinct successful capture processes')
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        errors.append('USD v2 restart process evidence is missing: '+str(exc))
+    return {'passed': not errors, 'errors': errors, 'independent_repeat_count': len(repeats),
+            'required_repeat_count': required_ground_repeats(config),
+            'repeatability_claim': 'tolerance_based_independent_restart',
+            'bitwise_determinism_claimed': False, 'comparisons': comparisons,
+            'independent_process_evidence': process_evidence}

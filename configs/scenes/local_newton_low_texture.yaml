@@ -1,0 +1,8 @@
+extends: local_newton_room.yaml
+name: local_newton_low_texture
+visual_condition: low_texture
+# Only the wall tile diffuse colors change. The mean equals the original
+# even/odd RGB mean. Geometry, floor, cubes and renderer defaults are unchanged.
+checker_colors:
+  - [0.4175, 0.4, 0.3325]
+  - [0.4175, 0.4, 0.3325]

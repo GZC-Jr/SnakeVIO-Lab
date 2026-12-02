@@ -1,0 +1,13 @@
+extends: pitch_heading.yaml
+recipe_id: s04_fast_heading_v1
+source_reference: Predeclared larger Pitch stroke and moderate frequency increase; actual fixed-world COM speed and full-cycle measured shape are independently accepted
+gait:
+  amplitude_rad:
+    joint_4: 0.30
+    joint_9: 0.30
+    joint_14: 0.30
+    joint_19: 0.30
+    joint_24: 0.30
+    joint_29: 0.30
+    joint_34: 0.30
+  frequency_hz: 0.75

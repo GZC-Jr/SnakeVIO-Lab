@@ -1,0 +1,34 @@
+extends: USDV2_ground_formal.yaml
+sequence_id: S04
+purpose: Fast free-ground Pitch wave with native sensors and predeclared fixed-world speed comparison
+capture_contract_id: usd_v2_free_ground_capture_v2
+capture_profile:
+  model: snake_robot_v2_ground_v1
+  motion: fast_forward
+  scene: textured
+motion: configs/motion/s04_fast_heading.yaml
+scene: configs/scenes/local_newton_fast_endurance_room.yaml
+task_motion_validation:
+  kind: fast_forward
+  common_window_s: [5, 57]
+  screen_window_s: [5, 11]
+  min_speed_ratio: 1.5
+  max_heading_drift_deg: 5.0
+  min_measured_pitch_amplitude_rad: 0.225
+  min_target_pitch_amplitude_rad: 0.25
+  baseline_reference:
+    source_rollout_id: 20261201T124710Z_USDV2_GROUND_newton_81e35a
+    source_relative_path: outputs/delivery_20261201T113926Z/rollouts/20261201T124710Z_USDV2_GROUND_newton_81e35a/gait_states.npz
+    archived_path: provenance/references/fast_baseline/gait_states.npz
+    gait_states_sha256: 9b21590fa192bc41e30f0b3b4bd14fc6d9d5ce4fcbef02ffec4251a3560657a4
+    body_poses_csv_sha256: 84a0a91b200dee200184dda86e92d53b1dad744a3c908f72d6ffff6e55fe2043
+    common_speed_m_s: 0.014396847148545907
+    screen_speed_m_s: 0.013699451238999322
+    definition: Actual mass-weighted COM displacement along fixed world +X over exact common endpoints; independently reconstructed from body CSV and USD COM offsets
+  safety:
+    max_joint_tracking_error_rad: 0.015
+    max_penetration_m: 0.002
+    max_joint_effort_nm: 1.0001
+    max_joint_velocity_rad_s: 4.0
+    min_ground_contact_fraction: 0.8
+    max_contact_slip_m_s: 0.1

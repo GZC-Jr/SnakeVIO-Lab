@@ -1,6 +1,6 @@
 # 正式配置
 
-本目录保留九份序列配方及21份依赖，共30份 YAML；共享参数通过 `extends` 展开。
+本目录保留14份序列配方及27份依赖，共41份 YAML；共享参数通过 `extends` 展开。
 
 | 配方 | 用途 |
 | --- | --- |
@@ -9,12 +9,19 @@
 | `sequences/pitch_turn_right.yaml` | 同一Pitch波形，统一几何Yaw偏置+0.05 rad |
 | `sequences/pitch_commands.yaml` | 60秒直行—左转—直行—右转—停止，预声明分段参考和门限 |
 | `sequences/USDV2_ground_formal.yaml` | 新USD自由地面原生双目/IMU正式契约；显式启用有界仿真真值航向反馈 |
+| `sequences/S04_newton_formal.yaml` | 快速Pitch波形；共同固定世界窗口速度至少为稳定原生基线1.5倍 |
+| `sequences/S05_left_newton_formal.yaml` | 预声明实际左转至少60°；统一Yaw −0.10 rad，关闭直行反馈 |
+| `sequences/S05_right_newton_formal.yaml` | 预声明实际右转至少60°；统一Yaw +0.10 rad，关闭直行反馈 |
+| `sequences/S05_large_commands.yaml` | 170秒直行、大幅左转、恢复直行、大幅右转、停止；原生诊断，不可冻结 |
+| `sequences/S06_newton_formal.yaml` | 仅降低原生墙面颜色对比；稳定运动和物理条件与正常纹理对照一致 |
 | `sequences/S01_newton_formal.yaml` | Newton静止双目/IMU基准 |
 | `sequences/S02_newton_formal.yaml` | Newton synthetic滑台基准 |
 | `sequences/S03_newton_formal.yaml` | Newton synthetic受控关节行波基准 |
 | `sequences/S01_formal.yaml` | Isaac Sim 4.5静止基准 |
 
 阶段使用统一入口的 `--capture-stage smoke|formal|repeat`；旧S01–S03为10/60/10秒，新USD正式契约为14/60/60秒。时间步对照在 `--mode gait-check` 下使用 `--physics-hz 2400`。操作见 [scripts/README.md](../scripts/README.md)。
+
+S04/S05/S06使用显式v2模型/运动/场景profile，旧USDV2_GROUND的v1契约不变。v2冻结需要正式60秒及两次独立60秒重复、完整验证和新进程归档源码读取。正式配方可单向派生为`gait-check`原生诊断，诊断来源标记不能通过更改阶段升级为正式记录。S04的1.5倍、S05的60°和S06纹理数值判据为本轮新增目标；配置或测试通过不能代替实际采集验收。WP4官方S-VIO和ATE/RPE仍独立跟踪。
 
 `motion/pitch_heading.yaml` 仅在原Pitch配方上增加可关闭的航向反馈，参数集中于该文件；正式新USD与连续命令复用它。观测源为 `simulation_ground_truth_head_pose`，不是IMU或VIO估计。连续命令只在直行阶段使用反馈；后续直行参考在阶段开始按实际头部X方向因果锁定。原 `pitch_advance` 诊断及左右转配方保持开环，不能用它们的短时通过结果替代带反馈的长时或原生采集验收。
 

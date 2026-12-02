@@ -8,6 +8,70 @@ from snake_vio.simulation.model_audit import audit_urdf, audit_usd, sha256
 from snake_vio.simulation.usd_gait_adapter import apply_gait_model_contact, compare_model_sources
 
 
+def room_boxes(room):
+    """Resolve native/replay room geometry and diffuse colors from one config.
+
+    Missing color overrides preserve the historical renderer exactly. Changing
+    wall contrast never removes tiles or changes their collision policy.
+    """
+    def color(value):
+        array = np.asarray(value, dtype=float)
+        if array.shape != (3,) or not np.isfinite(array).all() or np.any((array < 0) | (array > 1)):
+            raise ValueError('Room diffuse color must contain three finite values in [0,1]')
+        return array.tolist()
+
+    checker = room.get('checker_colors', [[.035, .05, .065], [.8, .75, .6]])
+    if len(checker) != 2:
+        raise ValueError('Room checker_colors must contain even and odd tile colors')
+    checker = [color(value) for value in checker]
+    result = [{'name': 'floor', 'prim_path': '/World/Room/Floor', 'position': [0, 0, -.025],
+               'size': list(room['floor_size_m']), 'color': color(room.get('floor_color', [.3, .3, .3])),
+               'collision': True}]
+    tile = room['checker_tile_m']
+    ny, nz = (round(room[key] / tile) for key in ('checker_y_extent_m', 'checker_z_extent_m'))
+    for iy in range(ny):
+        for iz in range(nz):
+            result.append({'name': f'tile_{iy}_{iz}', 'prim_path': f'/World/Room/Tile_{iy}_{iz}',
+                'position': [room['wall_x_m'], (iy-ny/2+.5)*tile, (iz+.5)*tile],
+                'size': [.02, tile, tile], 'color': checker[(iy+iz) % 2], 'collision': False})
+    for index, obj in enumerate(room['cubes']):
+        result.append({'name': f'object_{index}', 'prim_path': f'/World/Room/Object_{index}',
+            'position': list(obj['position']), 'size': list(obj['scale']),
+            'color': color(obj['color']), 'collision': False})
+    return result
+
+
+def audit_room_materials(stage, boxes):
+    """Read back the actual spawned USD materials consumed by the renderer."""
+    from pxr import Usd, UsdGeom, UsdShade
+    actual = []
+    for item in boxes:
+        prim = stage.GetPrimAtPath(item['prim_path'])
+        if not prim:
+            raise ValueError(f"Missing spawned room prim: {item['prim_path']}")
+        geometries = []
+        for child in Usd.PrimRange(prim):
+            if not child.IsA(UsdGeom.Gprim):
+                continue
+            material, _ = UsdShade.MaterialBindingAPI(child).ComputeBoundMaterial()
+            colors = []
+            if material:
+                for candidate in Usd.PrimRange(material.GetPrim()):
+                    if candidate.IsA(UsdShade.Shader):
+                        shader = UsdShade.Shader(candidate)
+                        value = shader.GetInput('diffuseColor').Get()
+                        if value is not None:
+                            colors.append({'shader': str(candidate.GetPath()),
+                                           'diffuse_color': list(value)})
+            if len(colors) != 1 or not np.allclose(colors[0]['diffuse_color'], item['color'], atol=1e-7, rtol=0):
+                raise ValueError(f"Actual native room color differs: {child.GetPath()}")
+            geometries.append({'prim': str(child.GetPath()), **colors[0]})
+        if not geometries:
+            raise ValueError(f"Room prim has no native visual geometry: {item['prim_path']}")
+        actual.append({**item, 'actual_materials': geometries})
+    return actual
+
+
 def build_scene(config, output):
     from pxr import Usd, UsdGeom, UsdPhysics, UsdShade, Sdf, Gf
     import isaaclab.sim as sim_utils
@@ -149,20 +213,14 @@ def build_scene(config, output):
             collision_props=sim_utils.UsdPhysicsCollisionCfg() if collision else None),
             init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(pos)))
 
-    cfg.floor = box('/World/Room/Floor', (0, 0, -.025), room['floor_size_m'], (.3, .3, .3), True)
+    resolved_room = room_boxes(room)
+    for item in resolved_room:
+        setattr(cfg, item['name'], box(item['prim_path'], item['position'], item['size'],
+                                      item['color'], item['collision']))
     if contact:
         from isaaclab.sim.spawners.materials.physics_materials_cfg import UsdPhysicsRigidBodyMaterialCfg
         cfg.floor.spawn.physics_material = UsdPhysicsRigidBodyMaterialCfg(
             static_friction=contact['friction'], dynamic_friction=contact['friction'], restitution=0.)
-    tile = room['checker_tile_m']
-    ny, nz = (round(room[key] / tile) for key in ('checker_y_extent_m', 'checker_z_extent_m'))
-    for iy in range(ny):
-        for iz in range(nz):
-            setattr(cfg, f'tile_{iy}_{iz}', box(f'/World/Room/Tile_{iy}_{iz}',
-                (room['wall_x_m'], (iy-ny/2+.5)*tile, (iz+.5)*tile), (.02, tile, tile),
-                (.8, .75, .6) if (iy+iz) % 2 else (.035, .05, .065)))
-    for index, obj in enumerate(room['cubes']):
-        setattr(cfg, f'object_{index}', box(f'/World/Room/Object_{index}', obj['position'], obj['scale'], obj['color']))
     rotation = tuple(Rotation.from_matrix(sensors['R_head_optical']).as_quat())
     for eye in range(2 if config.get('record_sensors', True) else 0):
         setattr(cfg, f'cam{eye}', CameraCfg(
@@ -191,6 +249,15 @@ def build_scene(config, output):
                 rot=tuple(observer['quaternion_world_optical_xyzw']), convention='ros'),
             renderer_cfg=NewtonWarpRendererCfg())
     scene = InteractiveScene(cfg)
+    from isaaclab.sim.utils.stage import get_current_stage
+    write_json(output / 'scene_visuals.json', {
+        'schema': 'native_room_visuals_v1', 'visual_condition': room.get('visual_condition', 'textured'),
+        'boxes': audit_room_materials(get_current_stage(), resolved_room),
+        'geometry_policy': 'Same floor, wall tiles and cubes; colors do not change collision or dynamics',
+        'native_renderer': 'NewtonWarpRenderer',
+        'lighting': 'Unchanged NewtonWarpRendererCfg defaults: default directional light and ambient; shadows disabled',
+        'dome_intensity_note': 'Saved historical room field is not a spawned dome light in the kitless Newton backend',
+        'isp': 'CameraCfg default None; no exposure adjustment or image postprocessing'})
     return scene, audit
 
 

@@ -1,0 +1,51 @@
+extends: pitch_heading.yaml
+recipe_id: s05_large_continuous_commands_v1
+diagnostic: true
+source_reference: Predeclared continuous straight/large-left/recover-straight/large-right/stop; fixed +X first reference and causal stage-start lock for recovery
+gait:
+  yaw_steering:
+    angle_rad: null
+    keyframes:
+    - {time_s: 0, angle_rad: 0.0}
+    - {time_s: 14, angle_rad: 0.0}
+    - {time_s: 16, angle_rad: -0.10}
+    - {time_s: 76, angle_rad: -0.10}
+    - {time_s: 78, angle_rad: 0.0}
+    - {time_s: 100, angle_rad: 0.0}
+    - {time_s: 102, angle_rad: 0.10}
+    - {time_s: 162, angle_rad: 0.10}
+    - {time_s: 164, angle_rad: 0.0}
+    - {time_s: 170, angle_rad: 0.0}
+command_schedule:
+- id: straight_initial
+  type: straight
+  start_s: 0
+  end_s: 14
+  analysis_window_s: [5, 13]
+  reference: {rule: world_fixed, direction_world_xy: [1, 0]}
+- id: large_left
+  type: left
+  start_s: 14
+  end_s: 78
+  analysis_window_s: [16, 76]
+  reference: {rule: body_forward}
+  yaw_bias_rad: -0.10
+- id: recover_straight
+  type: straight
+  start_s: 78
+  end_s: 100
+  analysis_window_s: [80, 98]
+  reference: {rule: stage_start_head_x}
+- id: large_right
+  type: right
+  start_s: 100
+  end_s: 164
+  analysis_window_s: [102, 162]
+  reference: {rule: body_forward}
+  yaw_bias_rad: 0.10
+- id: stop
+  type: stop
+  start_s: 164
+  end_s: 170
+  analysis_window_s: [169, 170]
+  reference: {rule: stop_window_start_head_x}

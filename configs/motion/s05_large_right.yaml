@@ -1,0 +1,8 @@
+extends: s05_large_left.yaml
+recipe_id: s05_large_right_v1
+gait:
+  yaw_steering:
+    angle_rad: 0.10
+steering_goal:
+  expected_turn_sign: -1
+  yaw_bias_rad: 0.10

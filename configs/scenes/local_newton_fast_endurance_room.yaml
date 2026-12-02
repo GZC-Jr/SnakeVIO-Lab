@@ -1,0 +1,6 @@
+extends: local_newton_room.yaml
+name: fast_endurance_room
+visual_condition: textured
+# The non-colliding visual wall stays in front of the fast 120 s trajectory.
+# Tile sizes, colors, floor, cubes, camera, lighting and physics remain unchanged.
+wall_x_m: 4.0

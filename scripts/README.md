@@ -44,6 +44,47 @@ IFS= read -r ENVIRONMENT_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/environment.txt"
 
 导出入口对原始记录重新验证，再比较独立重复、暂存导出并由新进程读取归档源码和数据；全部通过才创建新冻结版本。旧四套数据集保持只读。WP4 的官方 S-VIO、轨迹输出和 ATE/RPE 验收单独跟踪。
 
+## S04 / S05 / S06 的显式场景契约
+
+以下配方使用 `usd_v2_free_ground_capture_v2`，共同继承原生采样和自由地面模型配置。配置存在不表示场景已通过；以对应实际 rollout 的完整验收、重复比较及冻结记录为准。
+
+| 配方 | 预声明目标 |
+| --- | --- |
+| `S04_newton_formal.yaml` | 固定世界 +X、共同 5–57 秒窗口实际 COM 速度至少为当前稳定原生基线的 1.5 倍；周期推进、波形形变和原运动门限分别检查 |
+| `S05_left_newton_formal.yaml` | 5–57 秒实际左转至少 +60°，持续机体前进；关闭直行 GT 稳向反馈 |
+| `S05_right_newton_formal.yaml` | 5–57 秒实际右转至少 −60°，持续机体前进；关闭直行 GT 稳向反馈 |
+| `S06_newton_formal.yaml` | 保持稳定运动、几何、标定、光照和曝光，仅降低原生墙面颜色对比；全帧纹理及曝光指标对照 |
+
+速度 1.5 倍、转角 60°及低纹理数值规则是本轮新增目标，不是原任务书已有门限。S04 使用 0.30 rad、0.75 Hz Pitch；S05 通过同一已核验 Yaw 映射执行 −0.10/+0.10 rad 公共关节角。S04/S06 稳向控制仍显式使用仿真头部姿态真值，不是 IMU/VIO 闭环。
+
+四条配方均从同一配方选择 `--capture-stage smoke/formal/repeat`，分别完整记录 14/60/60 秒。与上节正式采集命令相同，替换 `--sequence`；两次 repeat 分别启动独立进程，各使用原 formal 作为 `--previous-formal`。从 smoke 到全部 repeat 不修改运行源码、模型、展开配置或验收门限。v2 导出必须同时提供两个重复来源：
+
+```bash
+"$SNAKE_NEWTON_PYTHON" -B scripts/export_dataset.py "$FORMAL_OUT" \
+  --repeat-rollout "$REPEAT_ONE_OUT" --repeat-rollout "$REPEAT_TWO_OUT" \
+  --dataset-id "$NEW_DATASET_ID" --task-root "$SNAKE_NEWTON_TASK_ROOT/export"
+```
+
+v2 检查实际全身运动学与左右相机 GT，并将所需正常速度/纹理对照保存到归档。S06 对自然重复的像素内容仅作描述，仍严格要求完整且独立的原生采样/render 身份和源图文件；不能补帧。低纹理通过不表示 VIO 鲁棒性通过。
+
+同一 v2 配方可显式降为带完整原生证据的诊断，用于短筛或耐久：
+
+```bash
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py --mode gait-check \
+  --sequence configs/sequences/S04_newton_formal.yaml --duration-s 120 \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" --timeout-s 14400 \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/fast_endurance120.txt"
+
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py --mode gait-check \
+  --sequence configs/sequences/S05_large_commands.yaml \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" --timeout-s 14400 \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/large_commands170.txt"
+```
+
+诊断保留来源、时钟、原生流及全物理步加速度，但明确禁止冻结或通过改阶段标签升级为正式来源。170 秒连续配方提前声明直行、左转、恢复直行、右转、停止阶段及参考；两个转向分析窗口各 60 秒、各要求至少 60°。完整时长不能因墙钟成本缩短。
+
+原生 IMU 带宽可用 `python -B -m snake_vio.evaluation.imu_bandwidth ROLLOUT --start-s 5 --end-s 57 --report NEW_REPORT.json` 做只读诊断。它比较全物理步加速度和实际 200 Hz 采样，保留原始数据，不生成滤波、移时或替换后的 IMU。
+
 ## 四画面回放
 
 使用同一保留环境中的 MuJoCo/EGL、USD 读取库与系统 ffmpeg/ffprobe：

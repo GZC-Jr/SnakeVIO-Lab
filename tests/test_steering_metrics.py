@@ -141,6 +141,17 @@ def test_same_phase_heading_ignores_periodic_head_wobble_and_unwraps():
     assert result['same_phase_heading_total_deg'] == pytest.approx(np.rad2deg(2.5))
 
 
+def test_declared_large_turn_stage_requires_its_total_angle():
+    states, motion, thresholds, names = fixture(yaw_rate=.15)
+    thresholds['min_expected_signed_heading_deg'] = 60.
+    result = evaluate(states, motion, thresholds, names)
+    assert not result['passed']
+    assert 'Cumulative heading change is below the predeclared turn-stage goal' in result['errors']
+    states['head_pose_xyzw'][:, 3:] = Rotation.from_euler('z', (.25*states['time_s'])[:, None]).as_quat()
+    result = evaluate(states, motion, thresholds, names)
+    assert result['passed'], result['errors']
+
+
 @pytest.mark.parametrize('fault', ['wrong_joint_sign', 'unequal_angles', 'unequal_targets', 'slip', 'penetration', 'effort', 'velocity', 'airborne', 'external_force', 'overflow', 'vertical_head', 'nonfinite'])
 def test_joint_contact_and_safety_faults_fail(fault):
     states, motion, thresholds, names = fixture()

@@ -1,0 +1,6 @@
+extends: S05_left_newton_formal.yaml
+sequence_id: S05_RIGHT
+purpose: Large negative-right free-ground turn with native sensors and continued body-forward progression
+capture_profile:
+  motion: turn_right
+motion: configs/motion/s05_large_right.yaml

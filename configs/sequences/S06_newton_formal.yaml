@@ -1,0 +1,62 @@
+extends: USDV2_ground_formal.yaml
+sequence_id: S06
+purpose: Native low-texture room with unchanged stable USD v2 motion and GT heading
+  control
+capture_contract_id: usd_v2_free_ground_capture_v2
+capture_profile:
+  model: snake_robot_v2_ground_v1
+  motion: steady_forward
+  scene: low_texture
+scene: configs/scenes/local_newton_low_texture.yaml
+task_motion_validation:
+  kind: steady_forward
+  common_window_s:
+  - 5
+  - 57
+  screen_window_s:
+  - 5
+  - 11
+  max_heading_drift_deg: 5.0
+  safety:
+    max_joint_tracking_error_rad: 0.015
+    max_penetration_m: 0.002
+    max_joint_effort_nm: 1.0001
+    max_joint_velocity_rad_s: 4.0
+    min_ground_contact_fraction: 0.8
+    max_contact_slip_m_s: 0.1
+texture_validation:
+  protocol_id: s06_native_low_texture_v1
+  metric_parameters:
+    luminance_weights:
+    - 0.2126
+    - 0.7152
+    - 0.0722
+    rgb_scale: 255.0
+    sobel_divisor: 8.0
+    border_pixels: 4
+    structure_tensor_window_pixels: 3
+    corner_absolute_threshold: 0.0001
+    corner_maximum_filter_pixels: 7
+    plateau_connectivity: 8
+    padding: reflect
+    sampling: all indexed frames, both eyes, full images
+  limits:
+    texture_median_ratio_max: 0.5
+    texture_p90_ratio_max: 0.5
+    fraction_frames_not_higher_min: 0.9
+    brightness_median_ratio_range:
+    - 0.75
+    - 1.25
+    median_dark_fraction_increase_max: 0.01
+    median_bright_fraction_increase_max: 0.01
+    dark_luminance_max: 0.0196078431372549
+    bright_luminance_min: 0.9803921568627451
+    per_frame_dark_fraction_max: 0.99
+    per_frame_bright_fraction_max: 0.99
+  formal_expected_frames_per_eye: 1800
+  smoke_reference_prefix_frames_per_eye: 420
+  reference:
+    source_rollout_id: 20261201T124710Z_USDV2_GROUND_newton_81e35a
+    source_relative_path: outputs/delivery_20261201T113926Z/rollouts/20261201T124710Z_USDV2_GROUND_newton_81e35a
+    payload_manifest_sha256: 3a04040122d25a2c339b7b57e3ca64870832c1e63efa7bc390c75dd604e425e6
+    archived_path: provenance/references/normal_texture

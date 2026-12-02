@@ -10,7 +10,7 @@ from snake_vio.recording.schedule import Schedule
 from snake_vio.recording.capture_contract import is_ground_capture
 
 
-def validate_newton_evidence(path, meta, config):
+def validate_newton_evidence(path, meta, config, *, diagnostic=False):
     errors, stats = [], {}
     def require(value, message):
         if not value:
@@ -45,7 +45,7 @@ def validate_newton_evidence(path, meta, config):
                 'Native SensorIMU implementation source hash differs')
     model = json.loads((path/'newton_model.json').read_text())
     carrier = config['robot'].get('carrier')
-    ground = is_ground_capture(config)
+    ground = is_ground_capture(config) or diagnostic
     if ground:
         require(not carrier and config['robot'].get('free_root') is True and model['fixed_base'] is False
                 and meta['base_constraint']==model['base_constraint']==config['robot']['base_constraint']==
@@ -260,7 +260,7 @@ def validate_newton_evidence(path, meta, config):
         stats.update(more_stats)
     if ground:
         from snake_vio.datasets.ground_validation import validate_ground_evidence
-        more_errors, more_stats = validate_ground_evidence(path, meta, config, model, schedule)
+        more_errors, more_stats = validate_ground_evidence(path, meta, config, model, schedule, diagnostic=diagnostic)
         errors.extend(more_errors)
         stats.update(more_stats)
     return errors,stats

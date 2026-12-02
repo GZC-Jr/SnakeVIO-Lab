@@ -520,7 +520,8 @@ def steering_metrics(states, motion, duration_s, thresholds, *, joint_names, ana
             raise ValueError(f'A finite nonnegative steering threshold is required: {key}')
     for key in ('min_cycle_chord_forward_m', 'max_yaw_target_error_rad', 'min_heading_horizontal_norm',
                 'max_joint_tracking_error_rad', 'max_penetration_m', 'max_joint_effort_nm',
-                'max_joint_velocity_rad_s', 'min_ground_contact_fraction', 'max_contact_slip_m_s'):
+                'max_joint_velocity_rad_s', 'min_ground_contact_fraction', 'max_contact_slip_m_s',
+                'min_expected_signed_heading_deg'):
         if key in thresholds and (not np.isfinite(thresholds[key]) or thresholds[key] < 0):
             raise ValueError(f'Steering threshold must be finite and nonnegative: {key}')
     if thresholds.get('min_cycle_chord_forward_m', 1) <= 0:
@@ -651,6 +652,8 @@ def steering_metrics(states, motion, duration_s, thresholds, *, joint_names, ana
         errors.append('Yaw targets are not the declared common angle in the steady window')
     if result['heading_horizontal_norm_min'] < thresholds.get('min_heading_horizontal_norm', .2):
         errors.append('Head forward axis is too vertical to define horizontal steering')
+    if result['expected_signed_heading_total_deg'] < thresholds.get('min_expected_signed_heading_deg', 0.):
+        errors.append('Cumulative heading change is below the predeclared turn-stage goal')
     for field, threshold, metric in (
             ('max_penetration_m', 'max_penetration_m', 'max_penetration_m'),
             ('joint_effort_nm', 'max_joint_effort_nm', 'joint_peak_abs_effort_nm'),
@@ -684,5 +687,172 @@ def steering_metrics(states, motion, duration_s, thresholds, *, joint_names, ana
                 errors.append('Excessive load-weighted contact slip')
     elif 'max_contact_slip_m_s' in thresholds:
         errors.append('Missing safety evidence: contact load/slip')
+    result.update(passed=not errors, errors=errors)
+    return result
+
+
+def _task_window_observations(arrays, motion, names, window):
+    """Exact declared endpoints plus separate complete equal-phase cycles."""
+    time = arrays['time_s']
+    begin, end = map(float, window)
+    if begin < time[0] or end > time[-1]+1e-7:
+        return {'passed': False, 'errors': ['Declared motion window lacks measured coverage']}
+    frequency = float(motion['gait']['frequency_hz'])
+    if not np.isfinite(frequency) or frequency <= 0:
+        raise ValueError('Task motion requires a finite positive frequency')
+    points = np.column_stack([np.interp([begin, end], time, arrays['com_world_m'][:, i]) for i in range(3)])
+    axis = Rotation.from_quat(arrays['head_pose_xyzw'][:, 3:]).apply([1., 0., 0.])
+    heading = np.unwrap(np.arctan2(axis[:, 1], axis[:, 0]))
+    yaw = np.interp([begin, end], time, heading)
+    count = int(np.floor((end-begin)*frequency+1e-8))
+    bounds = begin+np.arange(count+1)/frequency
+    if count < 1:
+        return {'passed': False, 'errors': ['No complete cycle in the declared motion window']}
+    commanded_yaw = set(motion['gait'].get('yaw_steering', {}).get('joint_direction_sign', {}))
+    pitch_names = [name for name in names
+                   if motion['gait']['amplitude_rad'].get(name, 0.) > 0 and name not in commanded_yaw]
+    if not pitch_names:
+        raise ValueError('Task motion requires the existing nonzero Pitch wave group')
+    indices = [names.index(name) for name in pitch_names]
+    cycles = []
+    for left, right in zip(bounds[:-1], bounds[1:]):
+        sample = np.r_[left, time[(time > left) & (time < right)], right]
+        design = np.column_stack((np.ones(len(sample)), np.sin(2*np.pi*frequency*sample),
+                                  np.cos(2*np.pi*frequency*sample)))
+        amplitudes = {}
+        for field, label in (('joint_position_rad', 'measured'), ('joint_target_rad', 'target')):
+            values = np.column_stack([np.interp(sample, time, arrays[field][:, i]) for i in indices])
+            fit = np.linalg.lstsq(design, values, rcond=None)[0]
+            amplitudes[label+'_pitch_amplitudes_rad'] = np.hypot(fit[1], fit[2]).tolist()
+        x = np.interp([left, right], time, arrays['com_world_m'][:, 0])
+        h = np.interp([left, right], time, heading)
+        cycles.append(dict(start_s=float(left), end_s=float(right), forward_fixed_X_m=float(x[1]-x[0]),
+                           heading_change_deg=float(np.rad2deg(h[1]-h[0])), **amplitudes))
+    mask = (time >= begin) & (time <= end)
+    result = {
+        'analysis_window_s': [begin, end], 'direction_world_xy': [1., 0.],
+        'forward_displacement_m': float(points[1, 0]-points[0, 0]),
+        'mean_forward_speed_m_s': float((points[1, 0]-points[0, 0])/(end-begin)),
+        'lateral_displacement_m': float(points[1, 1]-points[0, 1]),
+        'heading_change_deg': float(np.rad2deg(yaw[1]-yaw[0])),
+        'complete_cycle_window_s': [float(bounds[0]), float(bounds[-1])],
+        'complete_cycles': count, 'cycles': cycles, 'pitch_joint_names': pitch_names,
+        'measured_pitch_cycle_amplitude_min_rad': min(min(c['measured_pitch_amplitudes_rad']) for c in cycles),
+        'target_pitch_cycle_amplitude_min_rad': min(min(c['target_pitch_amplitudes_rad']) for c in cycles),
+        'shape_measurement': 'Per-joint least-squares constant + sin + cos fit over each complete gait cycle; no target substituted for measured joints',
+        'same_phase_heading_change_deg': float(np.rad2deg(np.diff(np.interp([bounds[0], bounds[-1]], time, heading)))[0]),
+        'passed': True, 'errors': [],
+    }
+    if {'body_ground_normal_force_n', 'body_contact_slip_m_s'}.issubset(arrays):
+        load = arrays['body_ground_normal_force_n'][mask]
+        slip = arrays['body_contact_slip_m_s'][mask]
+        result['load_weighted_contact_slip_m_s'] = float(np.sum(load*slip)/max(load.sum(), 1e-12))
+    return result
+
+
+def task_motion_metrics(states, motion, duration_s, thresholds, *, joint_names):
+    """Additional predeclared S04/S05/S06 goals, without changing legacy gates.
+
+    Common-window speed is actual COM displacement along fixed world +X divided
+    by elapsed simulation time, not frequency times an unrelated cycle mean.
+    Complete same-phase cycles and measured shape are reported separately.
+    S05 uses the declared signed heading change and the existing steering
+    evaluator supplies body-forward progress; straight drift gates do not apply.
+    Baseline references are frozen into the capture and independently verified
+    by the dataset layer. This function has no filesystem or simulator access.
+    """
+    kind = thresholds.get('kind')
+    if kind not in ('fast_forward', 'large_turn', 'steady_forward'):
+        raise ValueError('Unknown task motion validation kind')
+    if not np.isfinite(duration_s) or duration_s < 14:
+        raise ValueError('Task motion validation requires at least 14 recorded seconds')
+    names = list(joint_names)
+    if not names or len(set(names)) != len(names):
+        raise ValueError('Actual joint_names must be nonempty and unique')
+    arrays = {key: np.asarray(value) for key, value in states.items()}
+    required = ('time_s', 'com_world_m', 'head_pose_xyzw', 'joint_position_rad', 'joint_target_rad')
+    if set(required)-set(arrays):
+        raise ValueError('Task motion lacks required measured states')
+    time = arrays['time_s']
+    if time.ndim != 1 or len(time) < 2 or not np.all(np.diff(time) > 0):
+        raise ValueError('Measured timestamps must strictly increase')
+    for key, shape in (('com_world_m', (len(time), 3)), ('head_pose_xyzw', (len(time), 7)),
+                       ('joint_position_rad', (len(time), len(names))), ('joint_target_rad', (len(time), len(names)))):
+        if arrays[key].shape != shape:
+            raise ValueError(f'{key} does not match the measured sample/joint order')
+    if any(value.ndim < 1 or len(value) != len(time) for value in arrays.values()):
+        raise ValueError('All measured state arrays must share the sample dimension')
+    if any(not np.isfinite(value).all() for value in arrays.values()):
+        return {'passed': False, 'errors': ['Nonfinite measured state']}
+    screening = duration_s < 60
+    window_key = 'screen_window_s' if screening else 'common_window_s'
+    window = np.asarray(thresholds[window_key], dtype=float)
+    expected_window = [5., 11.] if screening else [5., 57.]
+    if window.shape != (2,) or not np.array_equal(window, expected_window):
+        raise ValueError('Task motion must retain the predeclared common 5–11 or 5–57 second window')
+    safety_keys = ('max_joint_tracking_error_rad', 'max_penetration_m', 'max_joint_effort_nm',
+                   'max_joint_velocity_rad_s', 'min_ground_contact_fraction', 'max_contact_slip_m_s')
+    safety_thresholds = thresholds['safety']
+    if any(key not in safety_thresholds for key in safety_keys):
+        raise ValueError('Task motion must retain all actuator/contact safety limits')
+    if any(not np.isscalar(value) or not np.isfinite(value) or value < 0 for value in safety_thresholds.values()):
+        raise ValueError('Task motion safety limits must be finite nonnegative scalars')
+    observation = _task_window_observations(arrays, motion, names, window)
+    safety = _schedule_safety(arrays, safety_thresholds)
+    result = {'scope': 'predeclared_task_motion', 'kind': kind, 'screening': screening,
+              'common_window': observation, 'safety': safety, 'acceptance_thresholds': deepcopy(thresholds)}
+    errors = [*observation['errors'], *safety['errors']]
+    if not observation['passed']:
+        return dict(result, passed=False, errors=errors)
+    if kind in ('fast_forward', 'steady_forward'):
+        direction = motion.get('locomotion_goal', {}).get('direction_world_xy')
+        if not np.array_equal(direction, [1., 0.]):
+            raise ValueError('Straight task motion must predeclare fixed world +X')
+        limit = float(thresholds['max_heading_drift_deg'])
+        if not np.isfinite(limit) or not 0 < limit <= 5.:
+            raise ValueError('New straight heading drift gate must be positive and at most 5 degrees')
+        if abs(observation['heading_change_deg']) > limit:
+            errors.append('New straight common-window heading drift exceeds five-degree goal')
+        if duration_s > 60:
+            full = _task_window_observations(arrays, motion, names, [5., duration_s-3.])
+            result['full_steady_window'] = full
+            errors.extend(full['errors'])
+            if full['passed'] and abs(full['heading_change_deg']) > limit:
+                errors.append('New straight full-duration heading drift exceeds five-degree goal')
+    if kind == 'fast_forward':
+        baseline = thresholds['baseline_reference']
+        speed_key = 'screen_speed_m_s' if screening else 'common_speed_m_s'
+        reference = float(baseline[speed_key])
+        minimum = float(thresholds['min_speed_ratio'])
+        if not np.isfinite([reference, minimum]).all() or reference <= 0 or minimum < 1.5:
+            raise ValueError('Fast motion requires a positive baseline speed and ratio at least 1.5')
+        ratio = observation['mean_forward_speed_m_s']/reference
+        result.update(baseline_reference=deepcopy(baseline), speed_ratio=float(ratio))
+        if ratio < minimum:
+            errors.append('Measured common-window fixed-world forward speed is below the declared baseline ratio')
+        for metric, threshold in (
+                ('measured_pitch_cycle_amplitude_min_rad', 'min_measured_pitch_amplitude_rad'),
+                ('target_pitch_cycle_amplitude_min_rad', 'min_target_pitch_amplitude_rad')):
+            limit = float(thresholds[threshold])
+            if not np.isfinite(limit) or limit <= 0:
+                raise ValueError('Pitch shape preservation limits must be finite and positive')
+            if observation[metric]+1e-12 < limit:
+                errors.append(f'Pitch deformation below the declared minimum: {threshold}')
+    elif kind == 'large_turn':
+        if motion.get('heading_feedback', {}).get('enabled', False):
+            raise ValueError('Constant common-Yaw large-turn strategy must disable straight heading feedback')
+        turn_sign = motion['steering_goal']['expected_turn_sign']
+        if isinstance(turn_sign, bool) or turn_sign not in (-1, 1):
+            raise ValueError('Large-turn expected sign must be predeclared as +1 or -1')
+        threshold = 'min_screen_expected_signed_heading_deg' if screening else 'min_expected_signed_heading_deg'
+        minimum = float(thresholds[threshold])
+        if not np.isfinite(minimum) or minimum <= 0 or (not screening and minimum < 60.):
+            raise ValueError('Formal large-turn goal must be at least 60 degrees')
+        if not np.isclose(observation['complete_cycle_window_s'][-1], window[-1], atol=1e-8, rtol=0):
+            raise ValueError('Large-turn common window must cover complete same-phase cycles')
+        angle = float(turn_sign*observation['same_phase_heading_change_deg'])
+        result.update(expected_turn_sign=int(turn_sign), expected_signed_heading_deg=angle)
+        if angle < minimum:
+            errors.append('Same-phase heading change is below the predeclared large-turn goal')
     result.update(passed=not errors, errors=errors)
     return result

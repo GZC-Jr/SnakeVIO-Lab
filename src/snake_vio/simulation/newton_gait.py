@@ -87,6 +87,11 @@ def gait_statistics(states, model, config, *, reference_locks=None):
         result['locomotion'] = locomotion_metrics(states, config['motion'], config['duration_s'],
                                                   config['locomotion_validation'])
         errors.extend(result['locomotion']['errors'])
+    if config['gait_control'] == 'wave' and config.get('task_motion_validation'):
+        from snake_vio.evaluation.gait import task_motion_metrics
+        result['task_motion'] = task_motion_metrics(states, config['motion'], config['duration_s'],
+            config['task_motion_validation'], joint_names=model['public_dof_names'])
+        errors.extend(result['task_motion']['errors'])
     result.update(passed=not errors, errors=errors)
     return result
 
@@ -293,9 +298,13 @@ def run(config, output):
             'acceleration_export': exporter.metadata() if exporter else None})
         recorder = Recorder(output, names, raw_imu_fields=RAW_FIELDS, record_sensors=record_sensors)
         capture = None
-        if config.get('capture_contract_id'):
-            if not rig or config.get('capture_stage') == 'gait_diagnostic':
-                raise ValueError('Formal ground capture requires native sensors and explicit capture stage')
+        from snake_vio.recording.capture_contract import has_ground_capture_evidence, is_ground_capture
+        formal_capture = is_ground_capture(config)
+        if formal_capture and config.get('capture_stage') == 'gait_diagnostic':
+            raise ValueError('Formal ground capture requires an explicit capture stage')
+        if has_ground_capture_evidence(config):
+            if not rig:
+                raise ValueError('Native ground capture evidence requires native sensors')
             from snake_vio.recording.ground_capture import GroundCaptureEvidence
             capture = GroundCaptureEvidence(config=config, output=output, sim=sim, scene=scene,
                 model=model, rig=rig, exporter=exporter, schedule=schedule, environment=env,
@@ -483,9 +492,10 @@ def run(config, output):
         result.update(record_sensors=record_sensors, deterministic_mode=deterministic_mode)
         if capture:
             capture.finish()
-            result['scope'] = 'usd_v2_free_ground_capture'
+            result['scope'] = ('usd_v2_free_ground_capture' if formal_capture
+                               else 'usd_v2_free_ground_native_diagnostic')
         write_json(output/'gait_validation.json', result)
-        write_json(output/'status.json', {'state': ('captured' if capture else 'gait_checked') if result['passed'] else 'failed',
+        write_json(output/'status.json', {'state': ('captured' if formal_capture else 'gait_checked') if result['passed'] else 'failed',
             'scope': result['scope'], 'errors': result['errors']})
         print(json.dumps(result), flush=True)
         return 0 if result['passed'] else 1
