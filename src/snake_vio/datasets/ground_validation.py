@@ -14,7 +14,7 @@ from scipy.spatial.transform import Rotation
 
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.capture_contract import (
-    GROUND_DIAGNOSTIC_EVIDENCE, contract_sha256, is_profiled_ground_capture,
+    GROUND_DIAGNOSTIC_EVIDENCE, contract_sha256, is_profiled_ground_capture, has_terrain_evidence,
     validate_ground_contract, validate_ground_diagnostic_contract,
 )
 
@@ -120,7 +120,8 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
         if not value:
             errors.append(message)
     (validate_ground_diagnostic_contract if diagnostic else validate_ground_contract)(config)
-    profiled = is_profiled_ground_capture(config) or (diagnostic and bool(config.get('capture_profile')))
+    terrain = has_terrain_evidence(config)
+    profiled = (is_profiled_ground_capture(config) or (diagnostic and bool(config.get('capture_profile')))) and not terrain
     expected_contract = GROUND_DIAGNOSTIC_EVIDENCE if diagnostic else config['capture_contract_id']
     require(meta.get('capture_contract_id') == expected_contract,
             'USD v2 metadata lacks the explicit model/motion capture contract')
@@ -137,7 +138,21 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
             baseline_errors, baseline_stats = validate_fast_baseline(path, config)
             errors.extend(baseline_errors)
             stats['fast_baseline'] = baseline_stats
-    if is_profiled_ground_capture(config) or diagnostic:
+    if terrain:
+        from snake_vio.datasets.terrain_archive import validate_terrain_archive, validate_terrain_rendering, validate_terrain_physics
+        terrain_errors, terrain_stats = validate_terrain_archive(path, config)
+        errors.extend(terrain_errors)
+        stats['terrain_archive'] = terrain_stats
+        render_errors, render_stats = validate_terrain_rendering(path, config)
+        errors.extend(render_errors)
+        stats['terrain_rendering'] = render_stats
+        physics_errors, physics_stats = validate_terrain_physics(path, config, model)
+        errors.extend(physics_errors)
+        stats['terrain_physics'] = physics_stats
+        require(meta.get('capture_profile') == config['capture_profile']
+                and meta.get('terrain_validation') == config['terrain_validation'],
+                'Terrain profile or predeclared acceptance differs from acquisition metadata')
+    elif is_profiled_ground_capture(config) or diagnostic:
         from snake_vio.datasets.visual_validation import validate_profile_visuals
         visual_errors, visual_stats = validate_profile_visuals(path, config, diagnostic=diagnostic)
         errors.extend(visual_errors)
@@ -262,7 +277,7 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
     measured = np.asarray([[by_body[name][stamp] for name in model['body_paths']] for stamp in times])
     require(_same_poses(states['body_pose_xyzw'], measured),
             'USD v2 gait states differ from full body ground truth')
-    if is_profiled_ground_capture(config) or diagnostic:
+    if is_profiled_ground_capture(config) or diagnostic or terrain:
         from snake_vio.datasets.ground_kinematics import dynamic_camera_fk, read_camera_poses
         fk_errors, fk_stats = dynamic_camera_fk(config, model, original, states['joint_position_rad'],
                                                measured, read_camera_poses(path, times))
@@ -290,6 +305,17 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
                 f'USD v2 contact and movement evidence disagree: {field}')
     detailed = json.loads((path/'contact/forces.json').read_text())['samples']
     require(len(detailed) == len(contacts), 'USD v2 incomplete individual contact evidence')
+    from snake_vio.datasets.contact_material_validation import validate_native_contact_material_evidence
+    native_materials = validate_native_contact_material_evidence(path, config, model, detailed)
+    if native_materials['enabled']:
+        errors.extend(native_materials['errors'])
+        stats['native_contact_materials'] = native_materials
+    external_contacts = None
+    if config['simulation'].get('solver', {}).get('use_mujoco_contacts', True) is False:
+        from snake_vio.evaluation.terrain import validate_external_contact_evidence
+        external_contacts = validate_external_contact_evidence(path, config, model, detailed)
+        errors.extend(external_contacts['errors'])
+        stats['external_contacts'] = external_contacts
     compiled = json.loads((path/'model/compiled_mapping.json').read_text())
     static = np.asarray(compiled['geom_bodyid']) == 0
     for row, sample in zip(contacts, detailed):
@@ -299,10 +325,11 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
         force = np.asarray(sample['force_torque_contact_frame'], dtype=np.float32).reshape(-1, 6)
         require(len(pairs) == len(distance) == len(force) and np.isfinite(distance).all() and np.isfinite(force).all(),
                 'USD v2 malformed individual contacts')
-        grounded = np.any(static[pairs], axis=1) & (distance <= 0)
-        require(int(np.count_nonzero(grounded & (force[:, 0] > .001))) == int(row['ground_contact_count'])
-                and abs(float(np.maximum(force[grounded, 0], 0).sum())-float(row['ground_normal_force_n'])) <= 1e-7,
-                'USD v2 contact aggregates differ from individual native forces')
+        if not terrain:
+            grounded = np.any(static[pairs], axis=1) & (distance <= 0)
+            require(int(np.count_nonzero(grounded & (force[:, 0] > .001))) == int(row['ground_contact_count'])
+                    and abs(float(np.maximum(force[grounded, 0], 0).sum())-float(row['ground_normal_force_n'])) <= 1e-7,
+                    'USD v2 contact aggregates differ from individual native forces')
         penetration = max(0., -float(distance.min())) if len(distance) else 0.
         require(abs(penetration-float(row['max_penetration_m'])) <= 1e-9,
                 'USD v2 penetration differs from individual native contacts')
@@ -318,6 +345,12 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
         require(movement.get('task_motion', {}).get('passed') is True
                 and stored.get('task_motion') == movement.get('task_motion'),
                 'USD v2 task motion acceptance is absent or differs from complete recomputation')
+    if terrain:
+        from snake_vio.evaluation.terrain import validate_terrain_evidence
+        terrain_contacts = validate_terrain_evidence(path, config, model, states,
+            external_contact_result=external_contacts)
+        errors.extend(message for message in terrain_contacts['errors'] if message not in errors)
+        stats['terrain_contacts'] = terrain_contacts
     stats['ground_motion'] = movement
     more_errors, more_stats = validate_physics_acceleration(path, meta, config, schedule)
     errors.extend(more_errors)
@@ -360,6 +393,13 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
             errors.append('USD v2 formal/repeat native sensor and motion evidence must each independently pass')
         v = ca['validation']
         stats['comparison_interval'] = 'Entire 60-second records, including startup and shutdown; no prefix/cropping'
+        terrain = has_terrain_evidence(ca)
+        steady = None
+        if terrain:
+            steady = {'interval_s': ca['terrain_validation']['common_window_s'],
+                      'scope': 'Additional steady-window comparison; full-record limits remain mandatory',
+                      'channels': {}}
+            stats['steady_window'] = steady
         for filename in ('encoder/data.csv', 'encoder/target.csv', 'imu0/data.csv', 'groundtruth/camera_pose.csv',
                          'groundtruth/camera1_pose.csv', 'groundtruth/imu_pose.csv', 'groundtruth/body_poses.csv'):
             ar, br = [_rows(path/filename) for path in (a, b)]
@@ -367,11 +407,22 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
             if not ar or [tuple(r[k] for k in identities) for r in ar] != [tuple(r[k] for k in identities) for r in br]:
                 errors.append('USD v2 restart channel count/timestamps differ: '+filename)
                 continue
+            selected = None
+            if terrain:
+                start, end = steady['interval_s']
+                selected = np.asarray([start <= int(row['timestamp_ns'])*1e-9 <= end for row in ar])
+                if not np.any(selected):
+                    raise ValueError('Terrain repeat steady window is empty: '+filename)
             if filename == 'encoder/target.csv':
                 from snake_vio.datasets.heading_validation import compare_target_references
                 target_errors, target_stats = compare_target_references(ar, br, ca, checks)
                 errors.extend(target_errors)
                 stats[filename] = target_stats
+                if terrain:
+                    subset_left = [row for row, include in zip(ar, selected) if include]
+                    subset_right = [row for row, include in zip(br, selected) if include]
+                    more_errors, steady['channels'][filename] = compare_target_references(subset_left, subset_right, ca, checks)
+                    errors.extend(more_errors)
                 continue
             if filename.startswith('groundtruth/'):
                 position = np.linalg.norm(_values(ar, ('px', 'py', 'pz'))-_values(br, ('px', 'py', 'pz')), axis=1)
@@ -382,12 +433,22 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
                                    'rotation_max_rad': float(angle.max()), 'rotation_rmse_rad': float(np.sqrt(np.mean(angle**2)))}
                 if position.max() > v['max_repeat_position_error_m'] or angle.max() > v['max_repeat_rotation_error_rad']:
                     errors.append('USD v2 restart pose tolerance failed: '+filename)
+                if terrain:
+                    steady['channels'][filename] = {
+                        'count': int(selected.sum()), 'position_max_m': float(position[selected].max()),
+                        'position_rmse_m': float(np.sqrt(np.mean(position[selected]**2))),
+                        'rotation_max_rad': float(angle[selected].max()),
+                        'rotation_rmse_rad': float(np.sqrt(np.mean(angle[selected]**2)))}
             else:
                 fields = [key for key in ar[0] if key != 'timestamp_ns']
                 delta = _values(ar, fields)-_values(br, fields)
                 maximum, rmse = np.abs(delta).max(axis=0), np.sqrt(np.mean(delta**2, axis=0))
                 stats[filename] = {'count': len(ar), 'maximum_absolute_error': dict(zip(fields, maximum.tolist())),
                                    'rmse': dict(zip(fields, rmse.tolist()))}
+                if terrain:
+                    steady['channels'][filename] = {'count': int(selected.sum()),
+                        'maximum_absolute_error': dict(zip(fields, np.abs(delta[selected]).max(axis=0).tolist())),
+                        'rmse': dict(zip(fields, np.sqrt(np.mean(delta[selected]**2, axis=0)).tolist()))}
                 for key, value in zip(fields, maximum):
                     limit = (v['max_repeat_gyro_error_rad_s'] if key in ('wx', 'wy', 'wz')
                              else v['max_repeat_force_error_m_s2'] if key in ('fx', 'fy', 'fz')
@@ -412,6 +473,15 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
                           'rms_mean_absolute_pixel_difference': float(np.sqrt(np.mean(np.square(differences))))}
             if max(differences) > v['max_repeat_rgb_mean_abs_difference']:
                 errors.append('USD v2 restart RGB tolerance failed: '+eye)
+            if terrain:
+                start, end = steady['interval_s']
+                selected = np.asarray([start <= int(row['timestamp_ns'])*1e-9 <= end for row in ar])
+                values = np.asarray(differences)[selected]
+                if not len(values):
+                    raise ValueError('Terrain repeat steady RGB window is empty')
+                steady['channels'][eye] = {'count': len(values),
+                    'max_mean_absolute_pixel_difference': float(values.max()),
+                    'rms_mean_absolute_pixel_difference': float(np.sqrt(np.mean(values**2)))}
         fractions = []
         for path in (a, b):
             contacts = _rows(path/'contact/data.csv')
@@ -419,10 +489,65 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
         stats['ground_contact_fraction'] = {'formal': fractions[0], 'repeat': fractions[1], 'absolute_difference': abs(fractions[1]-fractions[0])}
         if abs(fractions[1]-fractions[0]) > v['max_repeat_contact_fraction_error']:
             errors.append('USD v2 restart ground-contact fraction tolerance failed')
+        if terrain:
+            terrain_errors, terrain_statistics = compare_terrain_restarts(a, b, ca)
+            errors.extend(terrain_errors)
+            stats['terrain'] = terrain_statistics
     except Exception as exc:
         errors.append(f'{type(exc).__name__}: {exc}')
     result['passed'] = not errors
     return result
+
+
+def compare_terrain_restarts(source, repeat, config):
+    """Compare physical support and progress over full and declared steady time."""
+    from snake_vio.datasets.terrain_archive import validate_terrain_archive
+    errors, scenes, states = [], [], []
+    for path in (Path(source), Path(repeat)):
+        scene_errors, scene = validate_terrain_archive(path, config)
+        errors.extend(scene_errors)
+        scenes.append(scene)
+        with np.load(path/'gait_states.npz', allow_pickle=False) as archive:
+            states.append({key: archive[key] for key in archive.files})
+    if scenes[0] != scenes[1]:
+        errors.append('Terrain repeat actual scene/geometry/material/collision archive differs')
+    a, b = states
+    if a['time_s'].shape != b['time_s'].shape or not np.array_equal(a['time_s'], b['time_s']):
+        raise ValueError('Terrain repeat physical sample identities differ')
+    statistics = {'scene_archives': scenes, 'windows': {},
+                  'additional_contact_metrics': 'Descriptive differences; unchanged native and independent motion gates remain mandatory'}
+    for label, interval in [('full', [0., 60.]), ('steady', config['terrain_validation']['common_window_s'])]:
+        selected = (a['time_s'] >= interval[0]) & (a['time_s'] <= interval[1]+1e-5)
+        if np.count_nonzero(selected) < 2:
+            raise ValueError('Terrain repeat physical window is empty')
+        summaries = []
+        for state in states:
+            force = np.asarray(state['body_support_normal_force_n'])[selected]
+            slip = np.asarray(state['body_support_slip_m_s'])[selected]
+            com = np.asarray(state['com_world_m'])[selected]
+            direction = np.asarray(config['motion']['locomotion_goal']['direction_world_xy'], dtype=float)
+            direction /= np.linalg.norm(direction)
+            progress = float((com[-1, :2]-com[0, :2])@direction)
+            summary = {'sample_count': len(com), 'route_progress_m': progress,
+                'world_displacement_m': (com[-1]-com[0]).tolist(),
+                'path_length_3d_m': float(np.linalg.norm(np.diff(com, axis=0), axis=1).sum()),
+                'support_fraction': float(np.mean(np.asarray(state['terrain_support_contact_count'])[selected] > 0)),
+                'support_force_mean_n': float(force.sum(axis=1).mean()),
+                'support_force_max_n': float(force.sum(axis=1).max()),
+                'load_weighted_slip_m_s': float(np.sum(force*slip)/np.sum(force)) if np.sum(force) else 0.,
+                'mean_support_normal_world': np.asarray(state['support_normal_world'])[selected].mean(axis=0).tolist()}
+            for kind in ('obstacle', 'self', 'diagnostic', 'unknown'):
+                values = np.asarray(state['terrain_'+kind+'_contact_count'])[selected]
+                summary[kind+'_contact_fraction'] = float(np.mean(values > 0))
+                summary[kind+'_contact_count_max'] = int(values.max())
+            summaries.append(summary)
+        difference = {key: abs(float(summaries[1][key])-float(summaries[0][key]))
+                      for key in summaries[0] if isinstance(summaries[0][key], (float, int))}
+        if difference['support_fraction'] > config['validation']['max_repeat_contact_fraction_error']:
+            errors.append('Terrain repeat support fraction tolerance failed: '+label)
+        statistics['windows'][label] = {'interval_s': interval, 'formal': summaries[0], 'repeat': summaries[1],
+                                        'absolute_difference': difference}
+    return errors, statistics
 
 
 def compare_ground_restart_set(source, repeats, *, sequence_checks=None):

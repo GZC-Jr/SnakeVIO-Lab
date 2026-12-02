@@ -1,0 +1,2 @@
+extends: snake_pitch_ground.yaml
+world_translation_m: [0.0, 0.0, 0.05826710408528647]

@@ -1,0 +1,7 @@
+name: marslab_main_crater
+visual_condition: marslab_terrain
+terrain:
+  asset_manifest: assets/scenes/marslab_main_crater/manifest.json
+  asset_manifest_sha256: 3fc5145371368a675ff41fb5f93cf84cdad55677a89fe063aad3f8bd1d2cfe85
+  projection:
+    max_depth_error_m: 0.001

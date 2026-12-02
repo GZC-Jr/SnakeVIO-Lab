@@ -10,6 +10,7 @@ from snake_vio.common.io import load_yaml
 from snake_vio.recording.schedule import Schedule
 from snake_vio.recording.capture_contract import (
     has_ground_capture_evidence, is_ground_capture, is_profiled_ground_capture, is_low_texture_capture,
+    has_terrain_evidence, required_ground_repeats, is_terrain_capture,
     validate_ground_diagnostic_contract,
 )
 
@@ -121,15 +122,18 @@ def validate_sequence(path, *, diagnostic=False):
             rows, times = channel(name, f"{name}/data.csv", "camera", ["timestamp_ns", "filename", "rendering_frame", "rendering_time_s"])
             frame_ids = np.array([int(row["rendering_frame"]) for row in rows])
             require(np.all(np.diff(frame_ids) > 0), f"{name}: stale render frame ID")
+            if has_terrain_evidence(config):
+                require(len(frame_ids) > 0 and frame_ids[0] > 0 and np.all(np.diff(frame_ids) == 1),
+                        f'{name}: missing native terrain renderer frame identity')
             indexed_files = [(path/name/row['filename']).resolve() for row in rows]
             actual_files = {file.resolve() for file in (path/name/'data').glob('*.png')}
             require(len(indexed_files) == len(set(indexed_files)), f'{name}: duplicate image filename/reference')
             require(set(indexed_files) == actual_files, f'{name}: indexed/actual PNG file sets differ')
-            hashes, contrasts = set(), []
+            hashes, contrasts, exposures = set(), [], []
             for row in rows:
                 file = path / name / row["filename"]
                 require(file.resolve().is_relative_to(path / name / "data"), f"{name}: image escapes data directory")
-                if is_profiled_ground_capture(config) or diagnostic:
+                if is_profiled_ground_capture(config) or diagnostic or has_terrain_evidence(config):
                     stat = file.stat()
                     identity = (stat.st_dev, stat.st_ino)
                     require(identity not in source_image_inodes, f'{name}: reused source image inode')
@@ -141,14 +145,22 @@ def validate_sequence(path, *, diagnostic=False):
                 contrast = float(pixels.astype(float).std(axis=(0, 1)).mean())
                 contrasts.append(contrast)
                 require(contrast >= thresholds["min_image_std"], f"{name}: empty/insufficient spatial contrast")
-                if is_low_texture_capture(config):
+                if is_low_texture_capture(config) or has_terrain_evidence(config):
                     from snake_vio.evaluation.texture import image_exposure
-                    require(image_exposure(pixels)['passed'], f'{name}: invalid low-texture image exposure')
+                    exposure = image_exposure(pixels)
+                    require(exposure['passed'], f'{name}: invalid native image exposure')
+                    if has_terrain_evidence(config):
+                        exposures.append(exposure)
                 hashes.add(hashlib.sha256(file.read_bytes()).hexdigest())
                 expected_time = meta["simulation_origin_s"] + int(row["timestamp_ns"]) / 1e9
                 require(abs(float(row["rendering_time_s"]) - expected_time) <= thresholds["sensor_time_tolerance_s"], f"{name}: cached image timestamp does not match physics time")
             require(len(list((path / name / "data").glob("*.png"))) == len(rows), f"{name}: unindexed/missing images")
             result["channels"][name].update(unique_pixel_hashes=len(hashes), min_spatial_contrast=min(contrasts, default=0.))
+            if exposures:
+                result['channels'][name]['all_frame_exposure'] = {
+                    'count': len(exposures), 'invalid_frame_count': sum(not item['passed'] for item in exposures),
+                    **{key+'_range': [min(item[key] for item in exposures), max(item[key] for item in exposures)]
+                       for key in ('luminance_mean', 'luminance_std', 'dark_fraction', 'bright_fraction')}}
             cam_rows.append(rows)
         require([(r['timestamp_ns'], r['rendering_frame'], r['rendering_time_s']) for r in cam_rows[0]] ==
                 [(r['timestamp_ns'], r['rendering_frame'], r['rendering_time_s']) for r in cam_rows[1]], "Left/right frames are not synchronous")
@@ -326,7 +338,8 @@ def validate_dataset(path, *, require_independent_read=True):
             result["sequences"][sequence] = check
             if not check['passed']:
                 result['errors'].append(f'Sequence {sequence} failed validation')
-            if is_ground_capture(load_yaml(path/'sequences'/sequence/'capture_config.yaml')):
+            sequence_config = load_yaml(path/'sequences'/sequence/'capture_config.yaml')
+            if is_ground_capture(sequence_config):
                 if sequence not in manifest.get('repeat_sequences', {}):
                     result['errors'].append('USD v2 frozen dataset lacks its complete independent repeat')
                 if require_independent_read:
@@ -335,6 +348,15 @@ def validate_dataset(path, *, require_independent_read=True):
                             or receipt.get('all_project_modules_from_frozen_archive') is not True
                             or receipt.get('sdk_modules_loaded') != []):
                         result['errors'].append('USD v2 archive lacks a successful independent archived-source read')
+                    if is_terrain_capture(sequence_config) and (
+                            receipt.get('external_project_or_data_reads') != [] or not receipt.get('scene_payload_reads')):
+                        result['errors'].append('Terrain archive independent read did not prove self-contained scene access')
+                if is_terrain_capture(sequence_config):
+                    expected_scene = {'manifest': f'sequences/{sequence}/scene/terrain_manifest.json',
+                        'manifest_sha256': sequence_config['scene']['terrain']['asset_manifest_sha256'],
+                        'self_contained': True, 'external_source_path_used_for_reading': False}
+                    if manifest.get('scene_archives', {}).get(sequence) != expected_scene:
+                        result['errors'].append('Terrain dataset scene dependency archive identity differs')
         if 'S03' in manifest['sequences'] and 'S03' not in manifest.get('repeat_sequences',{}):
             result['errors'].append('S03 frozen dataset lacks full independent repeat evidence')
         for sequence,relative in manifest.get('repeat_sequences',{}).items():
@@ -342,7 +364,8 @@ def validate_dataset(path, *, require_independent_read=True):
                 raise ValueError('Invalid independent repeat sequence')
             formal=path/'sequences'/sequence
             config=load_yaml(formal/'capture_config.yaml')
-            ground, profiled = is_ground_capture(config), is_profiled_ground_capture(config)
+            ground = is_ground_capture(config)
+            profiled = ground and required_ground_repeats(config) == 2
             if profiled:
                 if not isinstance(relative,list) or len(relative)!=2 or len(set(relative))!=2:
                     raise ValueError('Profiled USD v2 frozen dataset requires two distinct complete repeats')

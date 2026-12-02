@@ -50,6 +50,9 @@ class GroundCaptureEvidence:
         self.dt = float(schedule.clock_dt)
         self.origin_s = self.origin_step*self.dt
         self.started = time.monotonic()
+        if config['scene'].get('terrain'):
+            from snake_vio.simulation.terrain_scene import audit_terrain_physics
+            audit_terrain_physics(scene, self.manager, phase='post_warmup', physics_step=self.origin_step)
         sensors, simulation = config['sensors'], config['simulation']
         names, bodies = model['public_dof_names'], model['body_paths']
         head = config['robot']['prim_path']+'/'+config['robot']['head_relative']
@@ -112,15 +115,34 @@ class GroundCaptureEvidence:
             'filters': {'applied': False, 'description': 'No filtering in native SensorIMU'}})
         diagnostics = self.output/'diagnostics'
         diagnostics.mkdir()
-        cube = config['scene']['cubes'][0]
         projection = []
         for eye, frame in enumerate(first_frames):
             Image.fromarray(frame['rgba']).save(diagnostics/f'warmup_cam{eye}.png')
             np.save(diagnostics/f'warmup_depth{eye}.npy', frame['depth'])
-            projection.append(check_red_cube(frame['rgba'], matrices[eye], frame['pose'],
-                pose_matrix(cube['position'], [0, 0, 0, 1]), cube['scale'][0],
-                config['validation']['projection_tolerance_px']))
-        write_json(self.output/'projection_check.json', {'passed': all(p['passed'] for p in projection), 'cameras': projection})
+            if config['scene'].get('terrain'):
+                from snake_vio.datasets.terrain_archive import load_archived_terrain
+                from snake_vio.sensors.terrain_projection import terrain_projection_check
+                manifest, terrain_root = load_archived_terrain(output, config)
+                terrain_cfg = config['scene']['terrain']
+                item = terrain_projection_check(manifest, terrain_root, frame['depth'], matrices[eye], frame['pose'],
+                    camera=f'cam{eye}', archive_manifest_sha256=terrain_cfg['asset_manifest_sha256'],
+                    max_depth_error_m=terrain_cfg.get('projection', {}).get('max_depth_error_m', .001),
+                    max_reprojection_error_px=config['validation']['projection_tolerance_px'])
+                item['depth_path'] = f'diagnostics/warmup_depth{eye}.npy'
+                projection.append(item)
+            else:
+                cube = config['scene']['cubes'][0]
+                projection.append(check_red_cube(frame['rgba'], matrices[eye], frame['pose'],
+                    pose_matrix(cube['position'], [0, 0, 0, 1]), cube['scale'][0],
+                    config['validation']['projection_tolerance_px']))
+        projection_result = {'passed': all(p['passed'] for p in projection), 'cameras': projection}
+        if config['scene'].get('terrain'):
+            projection_result['protocol_id'] = 'terrain_native_projection_v1'
+            from snake_vio.simulation.terrain_scene import native_texture_probe
+            native_texture_probe(rig, config, output, first_frames, self.origin_step, self.origin_s)
+        write_json(self.output/'projection_check.json', projection_result)
+        if not projection_result['passed']:
+            raise ValueError('Native warmup geometry projection check failed')
         source = Path(inspect.getsourcefile(type(rig.native_imu))).resolve()
         audit = json.loads((self.output/'model_audit.json').read_text())
         rates = {'camera': sensors['camera_hz'], 'imu': sensors['imu_hz'],
@@ -173,7 +195,16 @@ class GroundCaptureEvidence:
                 'actual_graph_present_after_warmup': self.manager._graph is not None}}
         if config.get('capture_profile'):
             self.metadata['capture_profile'] = dict(config['capture_profile'])
-            self.metadata['task_motion_validation'] = config['task_motion_validation']
+            if config.get('task_motion_validation'):
+                self.metadata['task_motion_validation'] = config['task_motion_validation']
+        if config['scene'].get('terrain'):
+            self.metadata['terrain_validation'] = config['terrain_validation']
+            self.metadata['terrain'] = {
+                'archive_manifest': 'scene/terrain_manifest.json',
+                'archive_manifest_sha256': config['scene']['terrain']['asset_manifest_sha256'],
+                'contact_contract': config['terrain_validation']['protocol_id'],
+                'surface_dynamics': 'static rigid terrain, no soil or granular model',
+                'hidden_support_plane': False}
         if config.get('texture_validation'):
             self.metadata['texture_validation'] = config['texture_validation']
         if not is_ground_capture(config):

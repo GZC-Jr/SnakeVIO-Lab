@@ -1,0 +1,448 @@
+{
+  "schema": "marslab_crop_conversion_v1",
+  "source_sha256": "e805609c258854fc06ce45cceee6e8718f54bc10524c2e8f9094ddea821446ba",
+  "source_commit": "a406ca245bfbdf0faaff262a3c63d76110237e3d",
+  "source_prim": "/World/MarsTerrain/VisualMesh",
+  "source_package_members": [
+    {
+      "path": "terrain_scene.usdc",
+      "bytes": 252669774
+    },
+    {
+      "path": "0/terrain_albedo_mars_enhanced.png",
+      "bytes": 620982293
+    }
+  ],
+  "source_layer_custom_data": {},
+  "source_grid_shape": [
+    2049,
+    2049
+  ],
+  "source_grid_cell_m": [
+    0.244140625,
+    0.244140625
+  ],
+  "source_grid_inclusive_rows_cols": [
+    [
+      924,
+      1124
+    ],
+    [
+      924,
+      1124
+    ]
+  ],
+  "source_origin_m": [
+    0.0,
+    0.0,
+    17.30908203125
+  ],
+  "geometry_scale": 1.0,
+  "rotation": "identity",
+  "source_roughness": 0.8999999761581421,
+  "texture_conversion": {
+    "source_image_sha256": "a4c85f7127fbcf85bdf63804cf9dca1a868357a99d1f72e10f11233a2cb8b66c",
+    "source_size_px": [
+      20000,
+      20000
+    ],
+    "crop_box_left_top_right_bottom_px": [
+      9021,
+      9021,
+      10979,
+      10979
+    ],
+    "output_size_px": [
+      1958,
+      1958
+    ],
+    "resampling": "none; original RGB pixel bytes retained",
+    "uv_convention": "lower_left",
+    "uv_mapping": "u'=(u*W-left)/crop_width; v'=1-((1-v)*H-top)/crop_height",
+    "padding_pixels": 2
+  },
+  "omitted_instances_outside_crop": [],
+  "geometry_policy": "Retain source triangle planes; subtract one origin; no smoothing or terrain scaling",
+  "collision_policy": "Retain all source visual triangles and the complete collision grid; five source-index slices use independent min-zero heightfields with the original world heights; no smoothing, scale change or hidden support plane",
+  "native_stage_policy": "Visual geometry/material only; no imported gravity, PhysicsScene, collisions, lights, or robot",
+  "collision_audit": {
+    "query_count": 90000,
+    "query_seed": 42,
+    "max_height_error_m": 1.1920928955078125e-07,
+    "rms_height_error_m": 1.4032379671157716e-08,
+    "max_normal_error_deg": 7.905593595851163e-05,
+    "source_top_triangles": 80000,
+    "source_cells_covered_exactly_once": true,
+    "native_height_samples": 40837,
+    "tiles": [
+      {
+        "id": "central",
+        "label": "/World/Terrain/Collision/central",
+        "rows": [
+          96,
+          104
+        ],
+        "cols": [
+          96,
+          112
+        ],
+        "grid_shape": [
+          9,
+          17
+        ],
+        "raw_height_range_m": [
+          -0.19291305541992188,
+          0.07947349548339844
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          0.2723865509033203
+        ],
+        "shape_translation_world_m": [
+          0.9765625,
+          0.0,
+          -0.19291305541992188
+        ],
+        "query_count": 286,
+        "max_height_error_m": 8.627302360356137e-09,
+        "max_normal_error_deg": 5.0509930079323e-06
+      },
+      {
+        "id": "left",
+        "label": "/World/Terrain/Collision/left",
+        "rows": [
+          0,
+          200
+        ],
+        "cols": [
+          0,
+          96
+        ],
+        "grid_shape": [
+          201,
+          97
+        ],
+        "raw_height_range_m": [
+          0.056774139404296875,
+          2.2923030853271484
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          2.2355289459228516
+        ],
+        "shape_translation_world_m": [
+          -12.6953125,
+          0.0,
+          0.056774139404296875
+        ],
+        "query_count": 43164,
+        "max_height_error_m": 1.1920928955078125e-07,
+        "max_normal_error_deg": 7.904671499435145e-05
+      },
+      {
+        "id": "right",
+        "label": "/World/Terrain/Collision/right",
+        "rows": [
+          0,
+          200
+        ],
+        "cols": [
+          112,
+          200
+        ],
+        "grid_shape": [
+          201,
+          89
+        ],
+        "raw_height_range_m": [
+          -1.9198875427246094,
+          0.21871376037597656
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          2.138601303100586
+        ],
+        "shape_translation_world_m": [
+          13.671875,
+          0.0,
+          -1.9198875427246094
+        ],
+        "query_count": 39638,
+        "max_height_error_m": 1.1920928955078125e-07,
+        "max_normal_error_deg": 7.905593595851163e-05
+      },
+      {
+        "id": "bottom",
+        "label": "/World/Terrain/Collision/bottom",
+        "rows": [
+          0,
+          96
+        ],
+        "cols": [
+          96,
+          112
+        ],
+        "grid_shape": [
+          97,
+          17
+        ],
+        "raw_height_range_m": [
+          -0.34407997131347656,
+          0.2124042510986328
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          0.5564842224121094
+        ],
+        "shape_translation_world_m": [
+          0.9765625,
+          -12.6953125,
+          -0.34407997131347656
+        ],
+        "query_count": 3468,
+        "max_height_error_m": 2.9802322387695312e-08,
+        "max_normal_error_deg": 1.9599638118362943e-05
+      },
+      {
+        "id": "top",
+        "label": "/World/Terrain/Collision/top",
+        "rows": [
+          104,
+          200
+        ],
+        "cols": [
+          96,
+          112
+        ],
+        "grid_shape": [
+          97,
+          17
+        ],
+        "raw_height_range_m": [
+          -0.20291519165039062,
+          0.45612144470214844
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          0.6590366363525391
+        ],
+        "shape_translation_world_m": [
+          0.9765625,
+          12.6953125,
+          -0.20291519165039062
+        ],
+        "query_count": 3444,
+        "max_height_error_m": 2.9802322387695312e-08,
+        "max_normal_error_deg": 1.972937709214414e-05
+      }
+    ],
+    "method": "Source triangle centroids plus 10,000 random XY; per-tile float32 normalized heightfield reconstruction",
+    "limits": "Surface equivalence only; below-surface volumes and seam manifolds differ; native GPU safety and repeatability require new runs"
+  },
+  "tool_versions": {
+    "usd": "0.26.8",
+    "numpy": "2.5.5",
+    "Pillow": "12.3.0"
+  },
+  "conversion_function": "snake_vio.simulation.terrain_assets.convert_regular_marslab_crop",
+  "parameters": {
+    "asset_id": "marslab_jezero_plain",
+    "center_source_xy": [
+      0.0,
+      0.0
+    ],
+    "half_cells": 100,
+    "route_length_m": 1.7,
+    "collision_partition": {
+      "schema_version": "source_aligned_heightfield_partition_v1",
+      "index_convention": "inclusive_vertex_indices",
+      "geometry": "collision.npz",
+      "central_tile_id": "central",
+      "tiles": [
+        {
+          "id": "central",
+          "rows": [
+            96,
+            104
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/central"
+        },
+        {
+          "id": "left",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            0,
+            96
+          ],
+          "label": "/World/Terrain/Collision/left"
+        },
+        {
+          "id": "right",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            112,
+            200
+          ],
+          "label": "/World/Terrain/Collision/right"
+        },
+        {
+          "id": "bottom",
+          "rows": [
+            0,
+            96
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/bottom"
+        },
+        {
+          "id": "top",
+          "rows": [
+            104,
+            200
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/top"
+        }
+      ],
+      "coverage": {
+        "cell_interiors": "exactly_once",
+        "shared_boundary_vertices": "allowed",
+        "source_cells": 40000,
+        "source_top_triangles": 80000
+      },
+      "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+      "shape_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "seam_guard": {
+        "central_tile_id": "central",
+        "minimum_robot_collision_aabb_clearance_m": 0.25,
+        "violation": "fail"
+      },
+      "surface_equivalence_budget": {
+        "max_height_m": 1e-06,
+        "max_normal_deg": 0.001,
+        "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+      }
+    },
+    "collision_parent_manifest_sha256": "28c969eaa003f578bc8725f16c419edbe18c5905523f394e57bb3977eac07697"
+  },
+  "license_status": "Whole-package license not supplied; local research only",
+  "collision_unpartitioned_reference_audit": {
+    "query_count": 90000,
+    "query_seed": 42,
+    "max_height_error_m": 2.384185791015625e-07,
+    "rms_height_error_m": 2.3867434968139753e-08,
+    "max_normal_error_deg": 0.00012505088266620538,
+    "method": "Triangle centroids plus 10,000 random XY; float32 normalized heightfield reconstruction"
+  },
+  "collision_partition": {
+    "schema_version": "source_aligned_heightfield_partition_v1",
+    "index_convention": "inclusive_vertex_indices",
+    "geometry": "collision.npz",
+    "central_tile_id": "central",
+    "tiles": [
+      {
+        "id": "central",
+        "rows": [
+          96,
+          104
+        ],
+        "cols": [
+          96,
+          112
+        ],
+        "label": "/World/Terrain/Collision/central"
+      },
+      {
+        "id": "left",
+        "rows": [
+          0,
+          200
+        ],
+        "cols": [
+          0,
+          96
+        ],
+        "label": "/World/Terrain/Collision/left"
+      },
+      {
+        "id": "right",
+        "rows": [
+          0,
+          200
+        ],
+        "cols": [
+          112,
+          200
+        ],
+        "label": "/World/Terrain/Collision/right"
+      },
+      {
+        "id": "bottom",
+        "rows": [
+          0,
+          96
+        ],
+        "cols": [
+          96,
+          112
+        ],
+        "label": "/World/Terrain/Collision/bottom"
+      },
+      {
+        "id": "top",
+        "rows": [
+          104,
+          200
+        ],
+        "cols": [
+          96,
+          112
+        ],
+        "label": "/World/Terrain/Collision/top"
+      }
+    ],
+    "coverage": {
+      "cell_interiors": "exactly_once",
+      "shared_boundary_vertices": "allowed",
+      "source_cells": 40000,
+      "source_top_triangles": 80000
+    },
+    "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+    "shape_scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "seam_guard": {
+      "central_tile_id": "central",
+      "minimum_robot_collision_aabb_clearance_m": 0.25,
+      "violation": "fail"
+    },
+    "surface_equivalence_budget": {
+      "max_height_m": 1e-06,
+      "max_normal_deg": 0.001,
+      "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+    }
+  },
+  "collision_parent_manifest_sha256": "28c969eaa003f578bc8725f16c419edbe18c5905523f394e57bb3977eac07697"
+}

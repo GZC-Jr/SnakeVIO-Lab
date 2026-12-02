@@ -7,7 +7,7 @@ import numpy as np
 from snake_vio.common.geometry import pose_matrix
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.schedule import Schedule
-from snake_vio.recording.capture_contract import is_ground_capture
+from snake_vio.recording.capture_contract import is_ground_capture, has_terrain_evidence
 
 
 def validate_newton_evidence(path, meta, config, *, diagnostic=False):
@@ -74,7 +74,15 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
     for entry in audit['urdf']['meshes'].values():
         require(hashlib.sha256((path/'model'/entry['relative_path']).read_bytes()).hexdigest()==entry['sha256'], 'Archived mesh hash differs')
     projection = json.loads((path/'projection_check.json').read_text())
-    require(projection['passed'] and len(projection['cameras'])==2 and all(item['max_bbox_error_px']<=config['validation']['projection_tolerance_px'] for item in projection['cameras']), 'Geometric camera projection did not pass')
+    if has_terrain_evidence(config):
+        from snake_vio.datasets.terrain_archive import validate_terrain_projection
+        projection_errors, projection_stats = validate_terrain_projection(path, config, projection)
+        errors.extend(projection_errors)
+        stats['terrain_projection'] = projection_stats
+        projection_error = max((item.get('max_reprojection_error_px', float('inf')) for item in projection['cameras']), default=float('inf'))
+    else:
+        require(projection['passed'] and len(projection['cameras'])==2 and all(item['max_bbox_error_px']<=config['validation']['projection_tolerance_px'] for item in projection['cameras']), 'Geometric camera projection did not pass')
+        projection_error = max(item['max_bbox_error_px'] for item in projection['cameras'])
     raw = read('imu0/raw.csv')
     state = read('imu0/state.csv')
     require(len(raw)==len(state), 'Native IMU state trace incomplete')
@@ -115,6 +123,10 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
         require([int(row['physics_step']) for row in subset]==expected_camera_steps, f'{eye}: render state steps differ')
         require([(row['timestamp_ns'],row['sdk_frame']) for row in subset]==[(row['timestamp_ns'],row['rendering_frame']) for row in frames], f'{eye}: render trace/frame association differs')
     require(len({int(row['render_call_id']) for row in traces})==len(traces), 'Render call IDs are duplicated')
+    if has_terrain_evidence(config):
+        calls = np.asarray([int(row['render_call_id']) for row in traces])
+        require(len(calls) > 0 and calls[0] > 0 and np.all(np.diff(calls) == 1),
+                'Terrain capture skips actual native renderer calls')
     require(all(traces[i]['physics_step']==traces[i+1]['physics_step'] and traces[i]['solver_time_s']==traces[i+1]['solver_time_s'] for i in range(0,len(traces),2)), 'Stereo rendered from different solver states')
     # Reconstruct the native accumulated float32 clock, independently of recorded timestamps.
     native_time = np.asarray(meta['solver_clock_origin_s'],dtype=meta['solver_clock_dtype'])
@@ -130,7 +142,7 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
     require(imu_cal['delivery_latency_physics_steps']==0 and all(value==0 for value in meta['sample_phase_steps'].values()), 'Old backend phase leaked into Newton configuration')
     stats.update(native_gyro_state_max_error_rad_s=float(max_gyro),native_specific_force_state_max_error_m_s2=float(max_force),
         solver_clock_recurrence_max_error_s=clock_error,solver_clock_accumulation_drift_s=meta['solver_clock_accumulation_drift_s'],
-        projection_max_error_px=max(item['max_bbox_error_px'] for item in projection['cameras']),
+        projection_max_error_px=projection_error,
         render_call_count=len(traces),native_imu_refresh_count=len(raw))
     if config['simulation'].get('acceleration_export') == 'implicitfast_integrator':
         export = meta.get('acceleration_export', {})

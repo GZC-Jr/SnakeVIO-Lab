@@ -1,0 +1,7 @@
+name: marslab_jezero_plain
+visual_condition: marslab_terrain
+terrain:
+  asset_manifest: assets/scenes/marslab_jezero_plain/manifest.json
+  asset_manifest_sha256: c7ce9eb256744724ebb9f1e687596a65fe46fbb3dac1da5a12ab2eebaa2ca04d
+  projection:
+    max_depth_error_m: 0.001

@@ -1,0 +1,4 @@
+extends: ground_capture.yaml
+# Allow the full 120 s native diagnostic under shared GPU load.
+# This is a wall-clock watchdog only; simulation and sensor rates are unchanged.
+max_wall_seconds: 14400

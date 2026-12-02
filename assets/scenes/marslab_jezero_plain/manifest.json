@@ -1,0 +1,1758 @@
+{
+  "schema": "marslab_terrain_asset_v2",
+  "asset_id": "marslab_jezero_plain",
+  "native_scene": "terrain.usda",
+  "source": {
+    "url": "https://github.com/kimhoyun-robotair/MarsLab",
+    "asset_entry": "https://drive.google.com/drive/folders/1evy98zVN0zn-F4Ga3ATRxnYj0xcarkEK",
+    "commit": "a406ca245bfbdf0faaff262a3c63d76110237e3d",
+    "filename": "jezero_plain.usdz",
+    "sha256": "e805609c258854fc06ce45cceee6e8718f54bc10524c2e8f9094ddea821446ba",
+    "bytes": 873652477,
+    "license_status": "Whole-package license not supplied; local research only"
+  },
+  "coordinates": {
+    "meters_per_unit": 1.0,
+    "up_axis": "Z",
+    "source_origin_m": [
+      0.0,
+      0.0,
+      17.30908203125
+    ],
+    "source_to_world": "world_xyz = source_xyz - source_origin_m",
+    "scale": 1.0
+  },
+  "visual_meshes": [
+    {
+      "id": "terrain",
+      "geometry": "visual.npz",
+      "texture": "albedo.png",
+      "prim_path": "/Terrain/VisualMesh",
+      "source_prim": "/World/MarsTerrain/VisualMesh",
+      "material": {
+        "base_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.8999999761581421,
+        "texture_origin": "lower_left",
+        "source_color_space": "sRGB"
+      }
+    }
+  ],
+  "collision": {
+    "type": "heightfield",
+    "representation": "source_aligned_partitioned_heightfield",
+    "geometry": "collision.npz",
+    "error_budget": {
+      "max_height_m": 0.0005,
+      "max_normal_deg": 0.5,
+      "declared_before_conversion": true,
+      "max_height_target_m": 0.00025,
+      "max_normal_target_deg": 0.25
+    },
+    "diagonal": "bottom_left_to_top_right",
+    "x_y_order": "ascending",
+    "raw_heights_key": "heights_m",
+    "static_rigid_surface": true,
+    "soft_soil_model": false,
+    "obstacles": [],
+    "audit": {
+      "query_count": 90000,
+      "query_seed": 42,
+      "max_height_error_m": 1.1920928955078125e-07,
+      "rms_height_error_m": 1.4032379671157716e-08,
+      "max_normal_error_deg": 7.905593595851163e-05,
+      "source_top_triangles": 80000,
+      "source_cells_covered_exactly_once": true,
+      "native_height_samples": 40837,
+      "tiles": [
+        {
+          "id": "central",
+          "label": "/World/Terrain/Collision/central",
+          "rows": [
+            96,
+            104
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "grid_shape": [
+            9,
+            17
+          ],
+          "raw_height_range_m": [
+            -0.19291305541992188,
+            0.07947349548339844
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            0.2723865509033203
+          ],
+          "shape_translation_world_m": [
+            0.9765625,
+            0.0,
+            -0.19291305541992188
+          ],
+          "query_count": 286,
+          "max_height_error_m": 8.627302360356137e-09,
+          "max_normal_error_deg": 5.0509930079323e-06
+        },
+        {
+          "id": "left",
+          "label": "/World/Terrain/Collision/left",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            0,
+            96
+          ],
+          "grid_shape": [
+            201,
+            97
+          ],
+          "raw_height_range_m": [
+            0.056774139404296875,
+            2.2923030853271484
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            2.2355289459228516
+          ],
+          "shape_translation_world_m": [
+            -12.6953125,
+            0.0,
+            0.056774139404296875
+          ],
+          "query_count": 43164,
+          "max_height_error_m": 1.1920928955078125e-07,
+          "max_normal_error_deg": 7.904671499435145e-05
+        },
+        {
+          "id": "right",
+          "label": "/World/Terrain/Collision/right",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            112,
+            200
+          ],
+          "grid_shape": [
+            201,
+            89
+          ],
+          "raw_height_range_m": [
+            -1.9198875427246094,
+            0.21871376037597656
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            2.138601303100586
+          ],
+          "shape_translation_world_m": [
+            13.671875,
+            0.0,
+            -1.9198875427246094
+          ],
+          "query_count": 39638,
+          "max_height_error_m": 1.1920928955078125e-07,
+          "max_normal_error_deg": 7.905593595851163e-05
+        },
+        {
+          "id": "bottom",
+          "label": "/World/Terrain/Collision/bottom",
+          "rows": [
+            0,
+            96
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "grid_shape": [
+            97,
+            17
+          ],
+          "raw_height_range_m": [
+            -0.34407997131347656,
+            0.2124042510986328
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            0.5564842224121094
+          ],
+          "shape_translation_world_m": [
+            0.9765625,
+            -12.6953125,
+            -0.34407997131347656
+          ],
+          "query_count": 3468,
+          "max_height_error_m": 2.9802322387695312e-08,
+          "max_normal_error_deg": 1.9599638118362943e-05
+        },
+        {
+          "id": "top",
+          "label": "/World/Terrain/Collision/top",
+          "rows": [
+            104,
+            200
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "grid_shape": [
+            97,
+            17
+          ],
+          "raw_height_range_m": [
+            -0.20291519165039062,
+            0.45612144470214844
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            0.6590366363525391
+          ],
+          "shape_translation_world_m": [
+            0.9765625,
+            12.6953125,
+            -0.20291519165039062
+          ],
+          "query_count": 3444,
+          "max_height_error_m": 2.9802322387695312e-08,
+          "max_normal_error_deg": 1.972937709214414e-05
+        }
+      ],
+      "method": "Source triangle centroids plus 10,000 random XY; per-tile float32 normalized heightfield reconstruction",
+      "limits": "Surface equivalence only; below-surface volumes and seam manifolds differ; native GPU safety and repeatability require new runs"
+    },
+    "required_capabilities": [
+      "source_aligned_heightfield_partition_v1"
+    ],
+    "partition": {
+      "schema_version": "source_aligned_heightfield_partition_v1",
+      "index_convention": "inclusive_vertex_indices",
+      "geometry": "collision.npz",
+      "central_tile_id": "central",
+      "tiles": [
+        {
+          "id": "central",
+          "rows": [
+            96,
+            104
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/central"
+        },
+        {
+          "id": "left",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            0,
+            96
+          ],
+          "label": "/World/Terrain/Collision/left"
+        },
+        {
+          "id": "right",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            112,
+            200
+          ],
+          "label": "/World/Terrain/Collision/right"
+        },
+        {
+          "id": "bottom",
+          "rows": [
+            0,
+            96
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/bottom"
+        },
+        {
+          "id": "top",
+          "rows": [
+            104,
+            200
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/top"
+        }
+      ],
+      "coverage": {
+        "cell_interiors": "exactly_once",
+        "shared_boundary_vertices": "allowed",
+        "source_cells": 40000,
+        "source_top_triangles": 80000
+      },
+      "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+      "shape_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "seam_guard": {
+        "central_tile_id": "central",
+        "minimum_robot_collision_aabb_clearance_m": 0.25,
+        "violation": "fail"
+      },
+      "surface_equivalence_budget": {
+        "max_height_m": 1e-06,
+        "max_normal_deg": 0.001,
+        "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+      }
+    }
+  },
+  "region": {
+    "bounds_world_m": [
+      [
+        -24.4140625,
+        -24.4140625,
+        -1.9198875427246094
+      ],
+      [
+        24.4140625,
+        24.4140625,
+        2.2923030853271484
+      ]
+    ],
+    "bounds_source_m": [
+      [
+        -24.4140625,
+        -24.4140625,
+        15.38919448852539
+      ],
+      [
+        24.4140625,
+        24.4140625,
+        19.60138511657715
+      ]
+    ],
+    "grid_shape": [
+      201,
+      201
+    ],
+    "vertices": 40401,
+    "triangles": 80000,
+    "height_range_m": 4.212190628051758,
+    "plane_detrended_rms_m": 0.17348792306294442,
+    "slope_deg_min_median_p95_max": [
+      0.4566924412630616,
+      3.6587410730603374,
+      6.1610207715765055,
+      8.420783799500029
+    ],
+    "route_to_boundary_min_m": 22.7140625
+  },
+  "route": {
+    "reference_direction_world": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "start_xy_m": [
+      0.0,
+      0.0
+    ],
+    "end_xy_m": [
+      1.7,
+      0.0
+    ],
+    "nominal_speed_m_s": 0.014,
+    "head_spawn_xy_m": [
+      0.0,
+      0.0
+    ],
+    "head_spawn_yaw_rad": 0.0,
+    "source_surface_at_spawn_m": [
+      0.0,
+      0.0,
+      17.30908203125
+    ],
+    "footprint_xy_m": [
+      [
+        -0.4,
+        -0.06
+      ],
+      [
+        0.12,
+        0.06
+      ]
+    ],
+    "footprint_surface_max_m": 0.028947623901367188,
+    "suggested_base_spawn_z_m": 0.0809476239013672,
+    "placement_clearance_m": 0.004,
+    "robot_base_height_reference_m": 0.048,
+    "route_height_range_m": 0.1104658966064453,
+    "route_slope_deg_min_max": [
+      -4.111509926463584,
+      -3.317651857008934
+    ],
+    "route_detrended_rms_m": 0.0009171761731408541,
+    "route_detrended_peak_to_valley_m": 0.00350916205479536,
+    "minimum_complexity": {
+      "source_non_coplanar": true,
+      "route_detrended_peak_to_valley_min_m": 0.0005
+    },
+    "samples_xyz_m": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.01,
+        0.0,
+        -0.0007187500000000001
+      ],
+      [
+        0.02,
+        0.0,
+        -0.0014375000000000002
+      ],
+      [
+        0.03,
+        0.0,
+        -0.0021562499999999997
+      ],
+      [
+        0.04,
+        0.0,
+        -0.0028750000000000004
+      ],
+      [
+        0.05,
+        0.0,
+        -0.00359375
+      ],
+      [
+        0.06,
+        0.0,
+        -0.0043124999999999995
+      ],
+      [
+        0.07,
+        0.0,
+        -0.00503125
+      ],
+      [
+        0.08,
+        0.0,
+        -0.005750000000000001
+      ],
+      [
+        0.09,
+        0.0,
+        -0.00646875
+      ],
+      [
+        0.1,
+        0.0,
+        -0.0071875
+      ],
+      [
+        0.11,
+        0.0,
+        -0.00790625
+      ],
+      [
+        0.12,
+        0.0,
+        -0.008624999999999999
+      ],
+      [
+        0.13,
+        0.0,
+        -0.009343750000000001
+      ],
+      [
+        0.14,
+        0.0,
+        -0.0100625
+      ],
+      [
+        0.15,
+        0.0,
+        -0.01078125
+      ],
+      [
+        0.16,
+        0.0,
+        -0.011500000000000002
+      ],
+      [
+        0.17,
+        0.0,
+        -0.01221875
+      ],
+      [
+        0.18,
+        0.0,
+        -0.0129375
+      ],
+      [
+        0.19,
+        0.0,
+        -0.01365625
+      ],
+      [
+        0.2,
+        0.0,
+        -0.014375
+      ],
+      [
+        0.21,
+        0.0,
+        -0.01509375
+      ],
+      [
+        0.22,
+        0.0,
+        -0.0158125
+      ],
+      [
+        0.23,
+        0.0,
+        -0.01653125
+      ],
+      [
+        0.24,
+        0.0,
+        -0.017249999999999998
+      ],
+      [
+        0.25,
+        0.0,
+        -0.01796879577636719
+      ],
+      [
+        0.26,
+        0.0,
+        -0.01868762390136719
+      ],
+      [
+        0.27,
+        0.0,
+        -0.019406452026367187
+      ],
+      [
+        0.28,
+        0.0,
+        -0.02012528015136719
+      ],
+      [
+        0.29,
+        0.0,
+        -0.020844108276367186
+      ],
+      [
+        0.3,
+        0.0,
+        -0.021562936401367187
+      ],
+      [
+        0.31,
+        0.0,
+        -0.02228176452636719
+      ],
+      [
+        0.32,
+        0.0,
+        -0.02300059265136719
+      ],
+      [
+        0.33,
+        0.0,
+        -0.023719420776367187
+      ],
+      [
+        0.34,
+        0.0,
+        -0.02443824890136719
+      ],
+      [
+        0.35000000000000003,
+        0.0,
+        -0.02515707702636719
+      ],
+      [
+        0.36,
+        0.0,
+        -0.025875905151367187
+      ],
+      [
+        0.37,
+        0.0,
+        -0.02659473327636719
+      ],
+      [
+        0.38,
+        0.0,
+        -0.02731356140136719
+      ],
+      [
+        0.39,
+        0.0,
+        -0.02803238952636719
+      ],
+      [
+        0.4,
+        0.0,
+        -0.02875121765136719
+      ],
+      [
+        0.41000000000000003,
+        0.0,
+        -0.02947004577636719
+      ],
+      [
+        0.42,
+        0.0,
+        -0.030188873901367187
+      ],
+      [
+        0.43,
+        0.0,
+        -0.03090770202636719
+      ],
+      [
+        0.44,
+        0.0,
+        -0.03162653015136719
+      ],
+      [
+        0.45,
+        0.0,
+        -0.03234535827636719
+      ],
+      [
+        0.46,
+        0.0,
+        -0.033064186401367185
+      ],
+      [
+        0.47000000000000003,
+        0.0,
+        -0.033783014526367186
+      ],
+      [
+        0.48,
+        0.0,
+        -0.03450184265136719
+      ],
+      [
+        0.49,
+        0.0,
+        -0.03520637023925781
+      ],
+      [
+        0.5,
+        0.0,
+        -0.03584199523925781
+      ],
+      [
+        0.51,
+        0.0,
+        -0.03647762023925781
+      ],
+      [
+        0.52,
+        0.0,
+        -0.03711324523925781
+      ],
+      [
+        0.53,
+        0.0,
+        -0.03774887023925781
+      ],
+      [
+        0.54,
+        0.0,
+        -0.03838449523925781
+      ],
+      [
+        0.55,
+        0.0,
+        -0.03902012023925781
+      ],
+      [
+        0.56,
+        0.0,
+        -0.039655745239257814
+      ],
+      [
+        0.5700000000000001,
+        0.0,
+        -0.040291370239257815
+      ],
+      [
+        0.58,
+        0.0,
+        -0.04092699523925781
+      ],
+      [
+        0.59,
+        0.0,
+        -0.04156262023925781
+      ],
+      [
+        0.6,
+        0.0,
+        -0.04219824523925781
+      ],
+      [
+        0.61,
+        0.0,
+        -0.04283387023925781
+      ],
+      [
+        0.62,
+        0.0,
+        -0.04346949523925781
+      ],
+      [
+        0.63,
+        0.0,
+        -0.04410512023925781
+      ],
+      [
+        0.64,
+        0.0,
+        -0.04474074523925781
+      ],
+      [
+        0.65,
+        0.0,
+        -0.045376370239257814
+      ],
+      [
+        0.66,
+        0.0,
+        -0.046011995239257815
+      ],
+      [
+        0.67,
+        0.0,
+        -0.046647620239257816
+      ],
+      [
+        0.68,
+        0.0,
+        -0.047283245239257816
+      ],
+      [
+        0.6900000000000001,
+        0.0,
+        -0.04791887023925782
+      ],
+      [
+        0.7000000000000001,
+        0.0,
+        -0.04855449523925782
+      ],
+      [
+        0.71,
+        0.0,
+        -0.04919012023925781
+      ],
+      [
+        0.72,
+        0.0,
+        -0.04982574523925781
+      ],
+      [
+        0.73,
+        0.0,
+        -0.05046137023925781
+      ],
+      [
+        0.74,
+        0.0,
+        -0.051093502197265626
+      ],
+      [
+        0.75,
+        0.0,
+        -0.05172451782226563
+      ],
+      [
+        0.76,
+        0.0,
+        -0.05235553344726562
+      ],
+      [
+        0.77,
+        0.0,
+        -0.052986549072265625
+      ],
+      [
+        0.78,
+        0.0,
+        -0.05361756469726563
+      ],
+      [
+        0.79,
+        0.0,
+        -0.05424858032226563
+      ],
+      [
+        0.8,
+        0.0,
+        -0.05487959594726563
+      ],
+      [
+        0.81,
+        0.0,
+        -0.055510611572265625
+      ],
+      [
+        0.8200000000000001,
+        0.0,
+        -0.05614162719726563
+      ],
+      [
+        0.8300000000000001,
+        0.0,
+        -0.05677264282226563
+      ],
+      [
+        0.84,
+        0.0,
+        -0.057403658447265624
+      ],
+      [
+        0.85,
+        0.0,
+        -0.058034674072265625
+      ],
+      [
+        0.86,
+        0.0,
+        -0.05866568969726563
+      ],
+      [
+        0.87,
+        0.0,
+        -0.05929670532226562
+      ],
+      [
+        0.88,
+        0.0,
+        -0.059927720947265624
+      ],
+      [
+        0.89,
+        0.0,
+        -0.060558736572265626
+      ],
+      [
+        0.9,
+        0.0,
+        -0.06118975219726563
+      ],
+      [
+        0.91,
+        0.0,
+        -0.06182076782226563
+      ],
+      [
+        0.92,
+        0.0,
+        -0.062451783447265624
+      ],
+      [
+        0.93,
+        0.0,
+        -0.06308279907226563
+      ],
+      [
+        0.9400000000000001,
+        0.0,
+        -0.06371381469726563
+      ],
+      [
+        0.9500000000000001,
+        0.0,
+        -0.06434483032226562
+      ],
+      [
+        0.96,
+        0.0,
+        -0.06497584594726562
+      ],
+      [
+        0.97,
+        0.0,
+        -0.06560686157226563
+      ],
+      [
+        0.98,
+        0.0,
+        -0.06623790405273437
+      ],
+      [
+        0.99,
+        0.0,
+        -0.06686899780273438
+      ],
+      [
+        1.0,
+        0.0,
+        -0.06750009155273437
+      ],
+      [
+        1.01,
+        0.0,
+        -0.06813118530273438
+      ],
+      [
+        1.02,
+        0.0,
+        -0.06876227905273438
+      ],
+      [
+        1.03,
+        0.0,
+        -0.06939337280273437
+      ],
+      [
+        1.04,
+        0.0,
+        -0.07002446655273438
+      ],
+      [
+        1.05,
+        0.0,
+        -0.07065556030273437
+      ],
+      [
+        1.06,
+        0.0,
+        -0.07128665405273438
+      ],
+      [
+        1.07,
+        0.0,
+        -0.07191774780273438
+      ],
+      [
+        1.08,
+        0.0,
+        -0.07254884155273437
+      ],
+      [
+        1.09,
+        0.0,
+        -0.07317993530273438
+      ],
+      [
+        1.1,
+        0.0,
+        -0.07381102905273439
+      ],
+      [
+        1.11,
+        0.0,
+        -0.07444212280273438
+      ],
+      [
+        1.12,
+        0.0,
+        -0.07507321655273438
+      ],
+      [
+        1.1300000000000001,
+        0.0,
+        -0.07570431030273439
+      ],
+      [
+        1.1400000000000001,
+        0.0,
+        -0.07633540405273438
+      ],
+      [
+        1.1500000000000001,
+        0.0,
+        -0.07696649780273439
+      ],
+      [
+        1.16,
+        0.0,
+        -0.07759759155273437
+      ],
+      [
+        1.17,
+        0.0,
+        -0.07822868530273437
+      ],
+      [
+        1.18,
+        0.0,
+        -0.07885977905273438
+      ],
+      [
+        1.19,
+        0.0,
+        -0.07949087280273437
+      ],
+      [
+        1.2,
+        0.0,
+        -0.08012196655273437
+      ],
+      [
+        1.21,
+        0.0,
+        -0.08075306030273438
+      ],
+      [
+        1.22,
+        0.0,
+        -0.08138415405273437
+      ],
+      [
+        1.23,
+        0.0,
+        -0.08201517517089843
+      ],
+      [
+        1.24,
+        0.0,
+        -0.08264619079589844
+      ],
+      [
+        1.25,
+        0.0,
+        -0.08327720642089843
+      ],
+      [
+        1.26,
+        0.0,
+        -0.08390822204589844
+      ],
+      [
+        1.27,
+        0.0,
+        -0.08453923767089844
+      ],
+      [
+        1.28,
+        0.0,
+        -0.08517025329589845
+      ],
+      [
+        1.29,
+        0.0,
+        -0.08580126892089844
+      ],
+      [
+        1.3,
+        0.0,
+        -0.08643228454589844
+      ],
+      [
+        1.31,
+        0.0,
+        -0.08706330017089844
+      ],
+      [
+        1.32,
+        0.0,
+        -0.08769431579589844
+      ],
+      [
+        1.33,
+        0.0,
+        -0.08832533142089845
+      ],
+      [
+        1.34,
+        0.0,
+        -0.08895634704589844
+      ],
+      [
+        1.35,
+        0.0,
+        -0.08958736267089844
+      ],
+      [
+        1.36,
+        0.0,
+        -0.09021837829589845
+      ],
+      [
+        1.37,
+        0.0,
+        -0.09084939392089844
+      ],
+      [
+        1.3800000000000001,
+        0.0,
+        -0.09148040954589845
+      ],
+      [
+        1.3900000000000001,
+        0.0,
+        -0.09211142517089844
+      ],
+      [
+        1.4000000000000001,
+        0.0,
+        -0.09274244079589844
+      ],
+      [
+        1.41,
+        0.0,
+        -0.09337345642089843
+      ],
+      [
+        1.42,
+        0.0,
+        -0.09400447204589843
+      ],
+      [
+        1.43,
+        0.0,
+        -0.09463548767089844
+      ],
+      [
+        1.44,
+        0.0,
+        -0.09526650329589843
+      ],
+      [
+        1.45,
+        0.0,
+        -0.09589751892089843
+      ],
+      [
+        1.46,
+        0.0,
+        -0.09652853454589844
+      ],
+      [
+        1.47,
+        0.0,
+        -0.0971330841064453
+      ],
+      [
+        1.48,
+        0.0,
+        -0.09771277160644531
+      ],
+      [
+        1.49,
+        0.0,
+        -0.09829245910644531
+      ],
+      [
+        1.5,
+        0.0,
+        -0.09887214660644532
+      ],
+      [
+        1.51,
+        0.0,
+        -0.09945183410644531
+      ],
+      [
+        1.52,
+        0.0,
+        -0.10003152160644531
+      ],
+      [
+        1.53,
+        0.0,
+        -0.10061120910644532
+      ],
+      [
+        1.54,
+        0.0,
+        -0.10119089660644531
+      ],
+      [
+        1.55,
+        0.0,
+        -0.10177058410644532
+      ],
+      [
+        1.56,
+        0.0,
+        -0.10235027160644532
+      ],
+      [
+        1.57,
+        0.0,
+        -0.10292995910644531
+      ],
+      [
+        1.58,
+        0.0,
+        -0.10350964660644532
+      ],
+      [
+        1.59,
+        0.0,
+        -0.10408933410644532
+      ],
+      [
+        1.6,
+        0.0,
+        -0.10466902160644531
+      ],
+      [
+        1.61,
+        0.0,
+        -0.10524870910644532
+      ],
+      [
+        1.62,
+        0.0,
+        -0.10582839660644532
+      ],
+      [
+        1.6300000000000001,
+        0.0,
+        -0.10640808410644532
+      ],
+      [
+        1.6400000000000001,
+        0.0,
+        -0.10698777160644532
+      ],
+      [
+        1.6500000000000001,
+        0.0,
+        -0.10756745910644532
+      ],
+      [
+        1.6600000000000001,
+        0.0,
+        -0.10814714660644532
+      ],
+      [
+        1.67,
+        0.0,
+        -0.1087268341064453
+      ],
+      [
+        1.68,
+        0.0,
+        -0.10930652160644531
+      ],
+      [
+        1.69,
+        0.0,
+        -0.10988620910644531
+      ],
+      [
+        1.7,
+        0.0,
+        -0.1104658966064453
+      ]
+    ]
+  },
+  "conversion": {
+    "schema": "marslab_crop_conversion_v1",
+    "source_sha256": "e805609c258854fc06ce45cceee6e8718f54bc10524c2e8f9094ddea821446ba",
+    "source_commit": "a406ca245bfbdf0faaff262a3c63d76110237e3d",
+    "source_prim": "/World/MarsTerrain/VisualMesh",
+    "source_package_members": [
+      {
+        "path": "terrain_scene.usdc",
+        "bytes": 252669774
+      },
+      {
+        "path": "0/terrain_albedo_mars_enhanced.png",
+        "bytes": 620982293
+      }
+    ],
+    "source_layer_custom_data": {},
+    "source_grid_shape": [
+      2049,
+      2049
+    ],
+    "source_grid_cell_m": [
+      0.244140625,
+      0.244140625
+    ],
+    "source_grid_inclusive_rows_cols": [
+      [
+        924,
+        1124
+      ],
+      [
+        924,
+        1124
+      ]
+    ],
+    "source_origin_m": [
+      0.0,
+      0.0,
+      17.30908203125
+    ],
+    "geometry_scale": 1.0,
+    "rotation": "identity",
+    "source_roughness": 0.8999999761581421,
+    "texture_conversion": {
+      "source_image_sha256": "a4c85f7127fbcf85bdf63804cf9dca1a868357a99d1f72e10f11233a2cb8b66c",
+      "source_size_px": [
+        20000,
+        20000
+      ],
+      "crop_box_left_top_right_bottom_px": [
+        9021,
+        9021,
+        10979,
+        10979
+      ],
+      "output_size_px": [
+        1958,
+        1958
+      ],
+      "resampling": "none; original RGB pixel bytes retained",
+      "uv_convention": "lower_left",
+      "uv_mapping": "u'=(u*W-left)/crop_width; v'=1-((1-v)*H-top)/crop_height",
+      "padding_pixels": 2
+    },
+    "omitted_instances_outside_crop": [],
+    "geometry_policy": "Retain source triangle planes; subtract one origin; no smoothing or terrain scaling",
+    "collision_policy": "Retain all source visual triangles and the complete collision grid; five source-index slices use independent min-zero heightfields with the original world heights; no smoothing, scale change or hidden support plane",
+    "native_stage_policy": "Visual geometry/material only; no imported gravity, PhysicsScene, collisions, lights, or robot",
+    "collision_audit": {
+      "query_count": 90000,
+      "query_seed": 42,
+      "max_height_error_m": 1.1920928955078125e-07,
+      "rms_height_error_m": 1.4032379671157716e-08,
+      "max_normal_error_deg": 7.905593595851163e-05,
+      "source_top_triangles": 80000,
+      "source_cells_covered_exactly_once": true,
+      "native_height_samples": 40837,
+      "tiles": [
+        {
+          "id": "central",
+          "label": "/World/Terrain/Collision/central",
+          "rows": [
+            96,
+            104
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "grid_shape": [
+            9,
+            17
+          ],
+          "raw_height_range_m": [
+            -0.19291305541992188,
+            0.07947349548339844
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            0.2723865509033203
+          ],
+          "shape_translation_world_m": [
+            0.9765625,
+            0.0,
+            -0.19291305541992188
+          ],
+          "query_count": 286,
+          "max_height_error_m": 8.627302360356137e-09,
+          "max_normal_error_deg": 5.0509930079323e-06
+        },
+        {
+          "id": "left",
+          "label": "/World/Terrain/Collision/left",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            0,
+            96
+          ],
+          "grid_shape": [
+            201,
+            97
+          ],
+          "raw_height_range_m": [
+            0.056774139404296875,
+            2.2923030853271484
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            2.2355289459228516
+          ],
+          "shape_translation_world_m": [
+            -12.6953125,
+            0.0,
+            0.056774139404296875
+          ],
+          "query_count": 43164,
+          "max_height_error_m": 1.1920928955078125e-07,
+          "max_normal_error_deg": 7.904671499435145e-05
+        },
+        {
+          "id": "right",
+          "label": "/World/Terrain/Collision/right",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            112,
+            200
+          ],
+          "grid_shape": [
+            201,
+            89
+          ],
+          "raw_height_range_m": [
+            -1.9198875427246094,
+            0.21871376037597656
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            2.138601303100586
+          ],
+          "shape_translation_world_m": [
+            13.671875,
+            0.0,
+            -1.9198875427246094
+          ],
+          "query_count": 39638,
+          "max_height_error_m": 1.1920928955078125e-07,
+          "max_normal_error_deg": 7.905593595851163e-05
+        },
+        {
+          "id": "bottom",
+          "label": "/World/Terrain/Collision/bottom",
+          "rows": [
+            0,
+            96
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "grid_shape": [
+            97,
+            17
+          ],
+          "raw_height_range_m": [
+            -0.34407997131347656,
+            0.2124042510986328
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            0.5564842224121094
+          ],
+          "shape_translation_world_m": [
+            0.9765625,
+            -12.6953125,
+            -0.34407997131347656
+          ],
+          "query_count": 3468,
+          "max_height_error_m": 2.9802322387695312e-08,
+          "max_normal_error_deg": 1.9599638118362943e-05
+        },
+        {
+          "id": "top",
+          "label": "/World/Terrain/Collision/top",
+          "rows": [
+            104,
+            200
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "grid_shape": [
+            97,
+            17
+          ],
+          "raw_height_range_m": [
+            -0.20291519165039062,
+            0.45612144470214844
+          ],
+          "local_height_min_max_m": [
+            0.0,
+            0.6590366363525391
+          ],
+          "shape_translation_world_m": [
+            0.9765625,
+            12.6953125,
+            -0.20291519165039062
+          ],
+          "query_count": 3444,
+          "max_height_error_m": 2.9802322387695312e-08,
+          "max_normal_error_deg": 1.972937709214414e-05
+        }
+      ],
+      "method": "Source triangle centroids plus 10,000 random XY; per-tile float32 normalized heightfield reconstruction",
+      "limits": "Surface equivalence only; below-surface volumes and seam manifolds differ; native GPU safety and repeatability require new runs"
+    },
+    "tool_versions": {
+      "usd": "0.26.8",
+      "numpy": "2.5.5",
+      "Pillow": "12.3.0"
+    },
+    "conversion_function": "snake_vio.simulation.terrain_assets.convert_regular_marslab_crop",
+    "parameters": {
+      "asset_id": "marslab_jezero_plain",
+      "center_source_xy": [
+        0.0,
+        0.0
+      ],
+      "half_cells": 100,
+      "route_length_m": 1.7,
+      "collision_partition": {
+        "schema_version": "source_aligned_heightfield_partition_v1",
+        "index_convention": "inclusive_vertex_indices",
+        "geometry": "collision.npz",
+        "central_tile_id": "central",
+        "tiles": [
+          {
+            "id": "central",
+            "rows": [
+              96,
+              104
+            ],
+            "cols": [
+              96,
+              112
+            ],
+            "label": "/World/Terrain/Collision/central"
+          },
+          {
+            "id": "left",
+            "rows": [
+              0,
+              200
+            ],
+            "cols": [
+              0,
+              96
+            ],
+            "label": "/World/Terrain/Collision/left"
+          },
+          {
+            "id": "right",
+            "rows": [
+              0,
+              200
+            ],
+            "cols": [
+              112,
+              200
+            ],
+            "label": "/World/Terrain/Collision/right"
+          },
+          {
+            "id": "bottom",
+            "rows": [
+              0,
+              96
+            ],
+            "cols": [
+              96,
+              112
+            ],
+            "label": "/World/Terrain/Collision/bottom"
+          },
+          {
+            "id": "top",
+            "rows": [
+              104,
+              200
+            ],
+            "cols": [
+              96,
+              112
+            ],
+            "label": "/World/Terrain/Collision/top"
+          }
+        ],
+        "coverage": {
+          "cell_interiors": "exactly_once",
+          "shared_boundary_vertices": "allowed",
+          "source_cells": 40000,
+          "source_top_triangles": 80000
+        },
+        "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+        "shape_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "seam_guard": {
+          "central_tile_id": "central",
+          "minimum_robot_collision_aabb_clearance_m": 0.25,
+          "violation": "fail"
+        },
+        "surface_equivalence_budget": {
+          "max_height_m": 1e-06,
+          "max_normal_deg": 0.001,
+          "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+        }
+      },
+      "collision_parent_manifest_sha256": "28c969eaa003f578bc8725f16c419edbe18c5905523f394e57bb3977eac07697"
+    },
+    "license_status": "Whole-package license not supplied; local research only",
+    "collision_unpartitioned_reference_audit": {
+      "query_count": 90000,
+      "query_seed": 42,
+      "max_height_error_m": 2.384185791015625e-07,
+      "rms_height_error_m": 2.3867434968139753e-08,
+      "max_normal_error_deg": 0.00012505088266620538,
+      "method": "Triangle centroids plus 10,000 random XY; float32 normalized heightfield reconstruction"
+    },
+    "collision_partition": {
+      "schema_version": "source_aligned_heightfield_partition_v1",
+      "index_convention": "inclusive_vertex_indices",
+      "geometry": "collision.npz",
+      "central_tile_id": "central",
+      "tiles": [
+        {
+          "id": "central",
+          "rows": [
+            96,
+            104
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/central"
+        },
+        {
+          "id": "left",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            0,
+            96
+          ],
+          "label": "/World/Terrain/Collision/left"
+        },
+        {
+          "id": "right",
+          "rows": [
+            0,
+            200
+          ],
+          "cols": [
+            112,
+            200
+          ],
+          "label": "/World/Terrain/Collision/right"
+        },
+        {
+          "id": "bottom",
+          "rows": [
+            0,
+            96
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/bottom"
+        },
+        {
+          "id": "top",
+          "rows": [
+            104,
+            200
+          ],
+          "cols": [
+            96,
+            112
+          ],
+          "label": "/World/Terrain/Collision/top"
+        }
+      ],
+      "coverage": {
+        "cell_interiors": "exactly_once",
+        "shared_boundary_vertices": "allowed",
+        "source_cells": 40000,
+        "source_top_triangles": 80000
+      },
+      "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+      "shape_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "seam_guard": {
+        "central_tile_id": "central",
+        "minimum_robot_collision_aabb_clearance_m": 0.25,
+        "violation": "fail"
+      },
+      "surface_equivalence_budget": {
+        "max_height_m": 1e-06,
+        "max_normal_deg": 0.001,
+        "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+      }
+    },
+    "collision_parent_manifest_sha256": "28c969eaa003f578bc8725f16c419edbe18c5905523f394e57bb3977eac07697"
+  },
+  "dependencies": [
+    {
+      "path": "terrain.usda",
+      "role": "native_scene",
+      "bytes": 4340606,
+      "sha256": "823caa41a0f1d8e561a5107eae6eba8c9a31a3b9de93f6dba195dcb2f0f65b2a"
+    },
+    {
+      "path": "visual.npz",
+      "role": "visual_geometry",
+      "bytes": 555432,
+      "sha256": "1f44f7e9a5d0e74decd797727dcadf7bfdaee3f714c8c811315e5a86388920e6"
+    },
+    {
+      "path": "collision.npz",
+      "role": "collision_geometry",
+      "bytes": 603432,
+      "sha256": "253f4a13faacad8d65e94499e0fc40e622ff9c4ee5667cbed7a1cd2be415abf4"
+    },
+    {
+      "path": "albedo.png",
+      "role": "texture",
+      "bytes": 5396934,
+      "sha256": "fb2121bc12fdd0f0a796436255f8fcf46fe26330945bd14b29e74a67daddcfb4"
+    },
+    {
+      "path": "provenance.json",
+      "role": "source_provenance",
+      "bytes": 11124,
+      "sha256": "8012631f4260d30c988eb4470f2842ff23a9a6134ed188c43325455ff198e1f0"
+    }
+  ]
+}

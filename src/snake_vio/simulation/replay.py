@@ -28,6 +28,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from snake_vio.common.io import WORKSPACE, inside, rollout_path
 from snake_vio.recording.schedule import Schedule
+from snake_vio.recording.capture_contract import has_terrain_evidence
 from snake_vio.simulation.newton_scene import room_boxes
 
 
@@ -288,6 +289,13 @@ def native_frame_indices(native, fps, camera_hz, start_s=0., end_s=None):
     return indices
 
 
+def validate_replay_stereo_source(config, stereo_source):
+    """Formal terrain videos retain the captured stereo acquisition itself."""
+    if (has_terrain_evidence(config) and config.get('capture_stage') in ('formal', 'repeat')
+            and stereo_source != 'native'):
+        raise ValueError('Formal terrain replay requires same-capture native stereo RGB')
+
+
 def camera_quat(position, target):
     """MuJoCo camera: local +X right, +Y up, -Z forward; quaternion wxyz."""
     forward = np.asarray(target) - np.asarray(position)
@@ -377,6 +385,61 @@ def build_room(spec, room):
     spec.worldbody.add_light(name="fill", pos=[1, 1, 1], dir=[-1, -1, -1],
                              type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False, diffuse=[.25, .25, .25])
     return resolved
+
+
+def build_terrain(spec, rollout, config):
+    """Render the capture's exact archived visual triangles, UVs and textures."""
+    from snake_vio.datasets.terrain_archive import load_archived_terrain, validate_terrain_rendering
+    manifest, root = load_archived_terrain(rollout, config)
+    errors, native_evidence = validate_terrain_rendering(rollout, config)
+    if errors:
+        raise ValueError('Cannot replay unverified actual terrain materials: '+str(errors))
+    spec.add_texture(name='terrain_sky', type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
+                     builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT, width=128, height=768,
+                     rgb1=[.28, .24, .21], rgb2=[.53, .42, .31])
+    records = []
+    for index, visual in enumerate(manifest['visual_meshes']):
+        with np.load(root/visual['geometry'], allow_pickle=False) as archive:
+            vertices = archive['vertices_m'].copy()
+            triangles = archive['triangles'].copy()
+            uv = archive['uv'].copy()
+        name = 'terrain_visual_'+str(index)
+        texture, material = name+'_texture', name+'_material'
+        spec.add_mesh(name=name, uservert=vertices.ravel().tolist(), userface=triangles.ravel().tolist(),
+            usertexcoord=uv.ravel().tolist(), userfacetexcoord=triangles.ravel().tolist(), smoothnormal=True)
+        source_material = visual['material']
+        origin = source_material.get('texture_origin', 'lower_left')
+        if origin not in ('lower_left', 'upper_left'):
+            raise ValueError('Unsupported archived terrain texture coordinate origin')
+        # PNG row zero is top. OpenGL's first texture row corresponds to v=0.
+        spec.add_texture(name=texture, type=mujoco.mjtTexture.mjTEXTURE_2D,
+            file=str(root/visual['texture']), vflip=origin == 'lower_left')
+        mat = spec.add_material(name=material, rgba=[*source_material['base_color'], 1.],
+            roughness=source_material['roughness'], specular=0., shininess=0., texrepeat=[1., 1.], texuniform=False)
+        mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = texture
+        spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name,
+            material=material, contype=0, conaffinity=0)
+        records.append({'id': visual['id'], 'renderer_mesh': name, 'geometry': visual['geometry'],
+            'geometry_sha256': sha256(root/visual['geometry']), 'texture': visual['texture'],
+            'texture_sha256': sha256(root/visual['texture']), 'material': source_material,
+            'source_prim': visual['source_prim'], 'vertices': len(vertices), 'triangles': len(triangles),
+            'source_instance': visual.get('source_instance'), 'prim_path': visual.get('prim_path'),
+            'uv_preserved': True, 'texture_image_vertical_flip_on_upload': origin == 'lower_left',
+            'visual_geometry_transform': 'identity; archived world metres'})
+    spec.worldbody.add_light(name='terrain_key', pos=[-1., -1., 3.], dir=[.3, .2, -1.],
+        type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True, diffuse=[.65, .65, .65],
+        ambient=[.25, .25, .25], specular=[0., 0., 0.])
+    spec.worldbody.add_light(name='terrain_fill', pos=[1., 1., 2.], dir=[-1., -1., -1.],
+        type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False, diffuse=[.2, .2, .2])
+    return {'asset_id': manifest['asset_id'], 'archive_manifest_sha256': sha256(root/'terrain_manifest.json'),
+            'source_asset_sha256': manifest['source']['sha256'], 'visual_meshes': records,
+            'native_material_evidence': native_evidence,
+            'collision_representation': manifest['collision']['representation'],
+            'source_static_obstacle_count': len(manifest['collision'].get('obstacles', [])),
+            'physics_enabled': False, 'hidden_support_or_room_geometry_added': False,
+            'material_approximation': 'Same archived diffuse texture, per-vertex UV and base color; MuJoCo OpenGL illumination, no native PBR/MDL shading',
+            'input_files': [str(root/'terrain_manifest.json'), str(Path(rollout)/'terrain_rendering.json'),
+                            *[str(root/entry['path']) for entry in manifest['dependencies']]]}
 
 
 def archive_replay_sources(output):
@@ -513,6 +576,7 @@ def main(argv=None):
     config_path, model_path, poses_path, usd_path = [rollout / name for name in (
         "capture_config.yaml", "newton_model.json", "groundtruth/body_poses.csv", "model/robot_newton.usda")]
     config = yaml.safe_load(config_path.read_text())
+    validate_replay_stereo_source(config, args.stereo_source)
     metadata = json.loads(model_path.read_text())
     sensors = config["sensors"]
     fps = args.fps if args.fps is not None else int(sensors["camera_hz"])
@@ -560,11 +624,13 @@ def main(argv=None):
     spec.visual.quality.shadowsize = 2048
     spec.visual.headlight.active = 0
     spec.option.disableflags = int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
-    print("Importing archived visual meshes and saved room...", flush=True)
+    terrain = has_terrain_evidence(config)
+    print("Importing archived robot and captured scene geometry...", flush=True)
     mesh_info, local_bounds = import_visuals(spec, usd_path, body_paths)
-    resolved_room = build_room(spec, config["scene"])
+    terrain_scene = build_terrain(spec, rollout, config) if terrain else None
+    resolved_room = None if terrain else build_room(spec, config["scene"])
     native_room_path = rollout / 'scene_visuals.json'
-    if native_room_path.is_file():
+    if native_room_path.is_file() and not terrain:
         native_room = json.loads(native_room_path.read_text())
         native_boxes = [{key: value for key, value in item.items() if key != 'actual_materials'}
                         for item in native_room['boxes']]
@@ -606,6 +672,10 @@ def main(argv=None):
         for eye, entries in enumerate(native["cameras"]):
             source_files.update({f"cam{eye}_image_{i}": {key: entry[key] for key in ("path", "sha256", "rgb_sha256")}
                                  for i, entry in enumerate(entries)})
+    if terrain_scene is not None:
+        for file in terrain_scene['input_files']:
+            path = Path(file)
+            source_files[str(path.relative_to(rollout))] = {'path': file, 'sha256': sha256(path)}
     for relative in ("gait_states.npz", "calibration/stereo.yaml", "metadata.yaml", "gait_metadata.json", "scene_visuals.json",
                      "groundtruth/camera_pose.csv", "groundtruth/camera1_pose.csv"):
         path = rollout / relative
@@ -639,7 +709,8 @@ def main(argv=None):
         "camera_pose_source": "actual native image camera GT" if native is not None else "body GT and configured synthetic mount",
         "scene": config["scene"],
         "resolved_room_geometry_and_colors": resolved_room,
-        "native_room_material_readback_verified": native_room_path.is_file(),
+        "native_room_material_readback_verified": native_room_path.is_file() and not terrain,
+        "terrain_scene": terrain_scene,
         "lighting": "GT panels use OpenGL key/fill; native RGB keeps the original capture lighting",
         "stereo_shadows": "original capture" if native is not None else False,
         "meshes": mesh_info, "body_order": body_paths, "robot_world_bounds": bounds,

@@ -1,0 +1,3 @@
+extends: MARSLAB_jezero_formal.yaml
+purpose: MarsLab Jezero original route with the sole declared smooth contact-onset candidate and unchanged acceptance gates
+robot: configs/robot/snake_marslab_jezero_smooth_contact.yaml

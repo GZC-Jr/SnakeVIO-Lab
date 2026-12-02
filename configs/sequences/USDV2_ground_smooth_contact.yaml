@@ -1,0 +1,4 @@
+extends: USDV2_ground_formal.yaml
+purpose: Matched flat native control for the declared MarsLab smooth contact-onset candidate
+robot: configs/robot/snake_pitch_ground_smooth_contact.yaml
+simulation: configs/simulation/marslab_capture.yaml

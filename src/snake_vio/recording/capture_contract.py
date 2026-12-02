@@ -3,12 +3,15 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 
 
 GROUND_CAPTURE_CONTRACT = 'usd_v2_free_ground_capture_v1'
 PROFILED_GROUND_CAPTURE_CONTRACT = 'usd_v2_free_ground_capture_v2'
+TERRAIN_CAPTURE_CONTRACT = 'usd_v2_terrain_capture_v1'
 GROUND_DIAGNOSTIC_EVIDENCE = 'usd_v2_free_ground_diagnostic_v1'
 GROUND_MODEL_PROFILE = 'snake_robot_v2_ground_v1'
+SMOOTH_CONTACT_SOLIMP = (0., .95, .001, .5, 2.)
 GROUND_STAGES = {'smoke': 14., 'formal': 60., 'repeat': 60.}
 FAST_BASELINE_ARCHIVED_PATH = 'provenance/references/fast_baseline/gait_states.npz'
 NORMAL_TEXTURE_ARCHIVED_PATH = 'provenance/references/normal_texture'
@@ -22,7 +25,19 @@ GROUND_PROFILES = {
 
 def is_ground_capture(config):
     """A model/motion contract is explicit; a renamed diagnostic is not one."""
-    return config.get('capture_contract_id') in (GROUND_CAPTURE_CONTRACT, PROFILED_GROUND_CAPTURE_CONTRACT)
+    return config.get('capture_contract_id') in (GROUND_CAPTURE_CONTRACT, PROFILED_GROUND_CAPTURE_CONTRACT,
+                                                 TERRAIN_CAPTURE_CONTRACT)
+
+
+def is_terrain_capture(config):
+    return config.get('capture_contract_id') == TERRAIN_CAPTURE_CONTRACT
+
+
+def has_terrain_evidence(config):
+    """Include a one-way terrain diagnostic without granting freeze identity."""
+    return is_terrain_capture(config) or (
+        has_ground_capture_evidence(config)
+        and config.get('diagnostic_origin', {}).get('capture_contract_id') == TERRAIN_CAPTURE_CONTRACT)
 
 
 def is_profiled_ground_capture(config):
@@ -43,7 +58,104 @@ def is_low_texture_capture(config):
 
 
 def required_ground_repeats(config):
-    return 2 if is_profiled_ground_capture(config) else 1
+    return 2 if is_profiled_ground_capture(config) or is_terrain_capture(config) else 1
+
+
+def smooth_contact_enabled(config):
+    """An authored solimp is an explicit opt-in, including malformed values."""
+    return 'solimp' in config.get('robot', {}).get('contact', {}).get('mujoco', {})
+
+
+def validate_smooth_contact_config(config, *, require_adapted=False):
+    """Accept only the predeclared contact-onset change; retain legacy recipes."""
+    if not smooth_contact_enabled(config):
+        return False
+    robot, simulation = config['robot'], config['simulation']
+    settings = robot['contact']['mujoco']
+    values = settings['solimp']
+    if (not isinstance(values, (list, tuple)) or len(values) != 5
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in values)
+            or tuple(values) != SMOOTH_CONTACT_SOLIMP
+            or set(settings)-{'solimp', 'solref', 'priority', 'note'}):
+        raise ValueError('Smooth contact requires the sole declared solimp [0, .95, .001, .5, 2]')
+    if (settings.get('solref', None if require_adapted else [.008, 1.]) != [.008, 1.]
+            or type(settings.get('priority', None if require_adapted else 1)) is not int
+            or settings.get('priority', None if require_adapted else 1) != 1):
+        raise ValueError('Smooth contact must retain robot solref [.008, 1] and priority 1')
+    solver = simulation.get('solver', {})
+    if (solver.get('use_mujoco_contacts') is not True or solver.get('use_mujoco_cpu') is not False
+            or solver.get('disable_sensors') is not False or solver.get('integrator') != 'implicitfast'
+            or solver.get('tolerance') != 1e-5 or solver.get('iterations') != 60
+            or solver.get('ls_iterations') != 50 or simulation.get('physics_hz') != 1200
+            or simulation.get('deterministic_mode') != 'not_guaranteed'):
+        raise ValueError('Smooth contact must retain the declared native MuJoCo provider and solver settings')
+    drive = robot.get('drive', {})
+    if (robot['contact'].get('friction') != .8
+            or any(drive.get(key) != value for key, value in
+                   (('stiffness', 30.), ('damping', .3), ('max_force_nm', 1.)))
+            or simulation.get('gravity_world_m_s2') != [0., 0., -9.81]
+            or simulation.get('seed') != 42):
+        raise ValueError('Smooth contact must retain friction, drives, gravity and seed')
+    return True
+
+
+def _validate_terrain_profile(config):
+    """Terrain is a separate physical/sensor contract; old profiles stay intact."""
+    if not re.fullmatch(r'MARSLAB_[A-Z0-9_]+', config.get('sequence_id', '')):
+        raise ValueError('Terrain capture requires a dedicated MARSLAB sequence ID')
+    if config.get('capture_profile') != dict(model=GROUND_MODEL_PROFILE, motion='steady_forward', scene='marslab_terrain'):
+        raise ValueError('Terrain capture requires its explicit model/motion/scene profile')
+    terrain = config['scene'].get('terrain', {})
+    manifest = Path(terrain.get('asset_manifest', ''))
+    if (not terrain or manifest.is_absolute() or '..' in manifest.parts
+            or manifest.parts[:2] != ('assets', 'scenes')
+            or not re.fullmatch(r'[0-9a-f]{64}', terrain.get('asset_manifest_sha256', ''))):
+        raise ValueError('Terrain capture requires a hashed scene asset manifest')
+    motion = config['motion']
+    recipe = 'pitch_heading_gt_v1'+('_usd_v2' if config['robot'].get('gait_model_adapter') else '')
+    if (motion.get('recipe_id') != recipe or motion.get('command_schedule')
+            or motion.get('locomotion_goal', {}).get('direction_world_xy') != [1., 0.]):
+        raise ValueError('Terrain capture requires the declared stable +X heading recipe')
+    amplitudes = list(motion.get('gait', {}).get('amplitude_rad', {}).values())
+    if (motion.get('gait', {}).get('frequency_hz') != .5 or not amplitudes or .25 not in amplitudes
+            or any(value not in (0., .25) for value in amplitudes)):
+        raise ValueError('Terrain capture holds the stable 0.25 rad / 0.5 Hz Pitch wave fixed')
+    if config['simulation'].get('gravity_world_m_s2') != [0., 0., -9.81]:
+        raise ValueError('Terrain capture holds terrestrial gravity fixed to isolate terrain effects')
+    if config.get('steering_validation'):
+        raise ValueError('Terrain capture must preserve its declared straight route acceptance')
+    _bounds(config['validation'], {
+        'max_joint_tracking_error_rad': .015, 'min_ground_contact_fraction': .5,
+        'min_com_net_displacement_m': .02, 'min_image_std': 8.,
+        'timestamp_tolerance_ns': 1, 'sensor_time_tolerance_s': 1e-6,
+        'quaternion_norm_tolerance': 1e-5, 'extrinsic_tolerance_m': 1e-4,
+        'extrinsic_rotation_tolerance_rad': 1e-4, 'projection_tolerance_px': 6.,
+        'solver_clock_tolerance_s': 1e-6, 'max_native_gyro_state_error_rad_s': 2e-6,
+        'max_native_force_state_error_m_s2': .0002, 'max_gyro_fd_rmse_rad_s': .1,
+        'max_physics_linear_velocity_increment_error_m_s': .02,
+        'max_physics_angular_velocity_increment_error_rad_s': .02,
+        'min_temporal_rgb_mean_abs_difference': .1, 'min_sensor_rotation_motion_rad': .02,
+        'max_repeat_joint_error_rad': .005, 'max_repeat_joint_velocity_error_rad_s': .2,
+        'max_repeat_position_error_m': .01, 'max_repeat_rotation_error_rad': .03,
+        'max_repeat_gyro_error_rad_s': .2, 'max_repeat_force_error_m_s2': 2.,
+        'max_repeat_rgb_mean_abs_difference': 5., 'max_repeat_contact_fraction_error': .1,
+    }, 'terrain native sensor acceptance')
+    _bounds(config.get('locomotion_validation', {}), {
+        'min_complete_cycles': 3, 'min_forward_per_cycle_m': .003,
+        'min_positive_cycle_fraction': .9, 'max_penetration_m': .002,
+        'max_lateral_to_forward_ratio': .25, 'max_heading_drift_deg': 15.,
+        'max_heading_change_per_cycle_deg': 5.,
+    }, 'terrain straight-route acceptance')
+    acceptance = config.get('terrain_validation', {})
+    if (acceptance.get('protocol_id') != 'terrain_contact_v1'
+            or acceptance.get('common_window_s') != [5, 57]
+            or acceptance.get('screen_window_s') != [5, 11]):
+        raise ValueError('Terrain capture requires predeclared 5–57 s and smoke 5–11 s windows')
+    _bounds(acceptance.get('safety', {}), {
+        'max_joint_tracking_error_rad': .015, 'max_penetration_m': .002,
+        'max_joint_effort_nm': 1.0001, 'max_joint_velocity_rad_s': 4.,
+        'min_ground_contact_fraction': .8, 'max_contact_slip_m_s': .1,
+    }, 'terrain motion safety')
 
 
 def _bounds(values, bounds, label):
@@ -152,7 +264,9 @@ def validate_ground_contract(config, *, require_adapted=True):
         raise ValueError('Missing explicit USD v2 free-ground sensor capture contract')
     if config.get('diagnostic_origin') or config.get('diagnostic_evidence_id'):
         raise ValueError('A derived gait diagnostic cannot be promoted into a capture contract')
-    if is_profiled_ground_capture(config):
+    if is_terrain_capture(config):
+        _validate_terrain_profile(config)
+    elif is_profiled_ground_capture(config):
         _validate_ground_profile(config)
     elif config['sequence_id'] != 'USDV2_GROUND':
         raise ValueError('USD v2 free-ground capture has a dedicated sequence ID')
@@ -173,10 +287,13 @@ def validate_ground_diagnostic_contract(config, *, require_adapted=True):
     if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
         raise ValueError('Native ground diagnostic duration must be finite and positive')
     _validate_ground_native(config, require_adapted=require_adapted, diagnostic=True)
+    if has_terrain_evidence(config):
+        _validate_terrain_profile(config)
 
 
 def _validate_ground_native(config, *, require_adapted, diagnostic=False):
     robot, simulation, motion, sensors = (config[key] for key in ('robot', 'simulation', 'motion', 'sensors'))
+    validate_smooth_contact_config(config, require_adapted=require_adapted)
     if (robot.get('free_root') is not True or robot.get('carrier')
             or robot.get('base_constraint') != 'free_floating_no_root_drives'
             or motion.get('mode') != 'joint_traveling_wave'
@@ -215,7 +332,7 @@ def runtime_inputs(code):
     """Content, rather than Git HEAD, binds dirty runtime sources and actual assets."""
     code = Path(code)
     files = list((code/'src').rglob('*.py')) + list((code/'assets').rglob('*'))
-    files += [code/'scripts'/name for name in ('run_capture.py','export_dataset.py')]
+    files += [code/'scripts'/name for name in ('run_capture.py','export_dataset.py','render_rollout.py')]
     files += list((code/'environments/isaac_sim').glob('*newton*'))
     return {str(p.relative_to(code)):hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(set(files)) if p.is_file()}
@@ -250,7 +367,7 @@ def apply_capture_options(config, *, mode, capture_stage=None, duration_s=None, 
     the separate free-root gait diagnostic.
     """
     ground = is_ground_capture(config)
-    if is_profiled_ground_capture(config) and mode == 'gait-check':
+    if (is_profiled_ground_capture(config) or is_terrain_capture(config)) and mode == 'gait-check':
         if capture_stage is not None:
             raise ValueError('--capture-stage is only valid with --mode collect')
         # A diagnostic is an explicit one-way derivation of the reviewable
@@ -305,7 +422,8 @@ def capture_contract(config):
         result['runtime_inputs_sha256'] = config.get('runtime_inputs_sha256',{})
     if is_ground_capture(config):
         for key in ('capture_contract_id', 'record_sensors', 'locomotion_validation', 'steering_validation',
-                    'command_schedule_validation', 'capture_profile', 'task_motion_validation', 'texture_validation', 'visual_validation'):
+                    'command_schedule_validation', 'capture_profile', 'task_motion_validation', 'texture_validation', 'visual_validation',
+                    'terrain_validation'):
             if key in config:
                 result[key] = config[key]
     return result

@@ -1,0 +1,6 @@
+extends: snake_pitch_ground.yaml
+contact:
+  mujoco:
+    # Sole predeclared contact-model candidate; all five values are explicit.
+    # Raw d0=0 becomes an effective minimum impedance of .0001 in the installed kernel.
+    solimp: [0.0, 0.95, 0.001, 0.5, 2.0]

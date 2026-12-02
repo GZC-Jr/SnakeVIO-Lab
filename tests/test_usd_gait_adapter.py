@@ -8,7 +8,8 @@ from snake_vio.common.io import CODE, load_sequence
 from snake_vio.motion.gait import gait_from_config
 from snake_vio.simulation.model_audit import audit_urdf, audit_usd
 from snake_vio.simulation.usd_gait_adapter import (
-    adapt_ground_gait, apply_gait_model_contact, compare_model_sources, OLD_HEAD,
+    adapt_ground_gait, apply_gait_model_contact, compare_model_sources,
+    gait_model_contact_readback, OLD_HEAD,
 )
 
 pytest.importorskip('pxr')
@@ -126,5 +127,75 @@ def test_contact_parameters_are_limited_to_the_runtime_derivative():
     for prim in colliders:
         assert list(prim.GetAttribute('mjc:solref').Get()) == [.008, 1.]
         assert prim.GetAttribute('mjc:priority').Get() == 1
+        assert not prim.GetAttribute('mjc:solimp').HasAuthoredValue()
         assert not original.GetPrimAtPath(prim.GetPath()).GetAttribute('mjc:solref').HasAuthoredValue()
     assert sha256(path) == before
+    assert gait_model_contact_readback(derived, actual['robot']) is None
+
+
+@pytest.mark.parametrize('original,candidate', [
+    ('MARSLAB_jezero_formal', 'MARSLAB_jezero_smooth_contact'),
+    ('MARSLAB_main_formal', 'MARSLAB_main_smooth_contact'),
+    ('USDV2_ground_formal', 'USDV2_ground_smooth_contact'),
+])
+def test_smooth_contact_recipe_preserves_original_physical_configuration(original, candidate):
+    before, _ = adapt_ground_gait(sequence(original))
+    requested = sequence(candidate)
+    requested_copy = deepcopy(requested)
+    actual, evidence = adapt_ground_gait(requested)
+    assert requested == requested_copy
+    settings = actual['robot']['contact']['mujoco']
+    assert settings['solimp'] == [0., .95, .001, .5, 2.]
+    assert evidence['runtime_contact'] == settings
+    assert adapt_ground_gait(deepcopy(actual)) == (actual, None)
+    # Normalize only documentary fields and the shared wall-clock watchdog.
+    normalized = deepcopy(actual)
+    normalized['purpose'] = before['purpose']
+    normalized['simulation']['max_wall_seconds'] = before['simulation']['max_wall_seconds']
+    normalized['robot']['contact']['mujoco'] = before['robot']['contact']['mujoco']
+    assert normalized == before
+
+
+@pytest.mark.parametrize('already_adapted', [False, True])
+@pytest.mark.parametrize('field,value', [
+    ('solimp', [.9, .95, .001, .5, 2.]),
+    ('solimp', [0., .95, .002, .5, 2.]),
+    ('solimp', [0., .95, float('nan'), .5, 2.]),
+    ('priority', 0), ('solref', [.02, 1.]),
+])
+def test_smooth_contact_invalid_request_is_rejected_before_both_adapter_returns(already_adapted, field, value):
+    requested = sequence('MARSLAB_jezero_smooth_contact')
+    if already_adapted:
+        requested, _ = adapt_ground_gait(requested)
+    requested['robot']['contact']['mujoco'][field] = value
+    with pytest.raises(ValueError, match='Smooth contact'):
+        adapt_ground_gait(requested)
+
+
+def test_smooth_contact_is_read_from_serialized_derivative_and_detects_material_loss(tmp_path):
+    from pxr import Sdf, Usd, Vt
+    from snake_vio.simulation.model_audit import sha256
+    actual, _ = adapt_ground_gait(sequence('MARSLAB_jezero_smooth_contact'))
+    path = CODE / actual['robot']['asset']
+    before = sha256(path)
+    original = Usd.Stage.Open(str(path))
+    derived = Usd.Stage.Open(original.Flatten())
+    apply_gait_model_contact(derived, actual['robot'])
+    saved = tmp_path / 'robot_newton.usda'
+    derived.Export(str(saved))
+    serialized = Usd.Stage.Open(str(saved))
+    readback = gait_model_contact_readback(serialized, actual['robot'])
+    assert len(readback['colliders']) == 14
+    assert len({item['prim_path'] for item in readback['colliders']}) == 14
+    for item in readback['colliders']:
+        assert item['solimp'] == [0., .95, .001, .5, 2.]
+        assert not original.GetPrimAtPath(item['prim_path']).GetAttribute('mjc:solimp').HasAuthoredValue()
+    assert sha256(path) == before
+    collider = serialized.GetPrimAtPath(readback['colliders'][0]['prim_path'])
+    collider.CreateAttribute('mjc:solimp', Sdf.ValueTypeNames.DoubleArray).Set(
+        Vt.DoubleArray([.9, .95, .001, .5, 2.]))
+    with pytest.raises(ValueError, match='differ from the declared recipe'):
+        gait_model_contact_readback(serialized, actual['robot'])
+    collider.RemoveProperty('mjc:solimp')
+    with pytest.raises(ValueError, match='was not authored'):
+        gait_model_contact_readback(serialized, actual['robot'])

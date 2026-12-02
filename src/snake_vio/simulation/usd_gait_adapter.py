@@ -14,6 +14,7 @@ from snake_vio.common.io import CODE
 from snake_vio.motion.kinematics import (
     JointTransform, UrdfKinematics, audit_gait_kinematics, compare_urdf_to_newton,
 )
+from snake_vio.recording.capture_contract import validate_smooth_contact_config
 from snake_vio.simulation.model_audit import compare_models, sha256
 
 
@@ -70,13 +71,15 @@ def adapt_ground_gait(config, *, asset_path=None):
     """Return (effective config, adaptation evidence), preserving legacy inputs."""
     from pxr import Usd, UsdGeom, UsdPhysics
 
+    smooth_contact = validate_smooth_contact_config(
+        config, require_adapted=bool(config['robot'].get('gait_model_adapter')))
     path = Path(asset_path) if asset_path is not None else CODE / config['robot']['asset']
     stage = Usd.Stage.Open(str(path))
     if stage is None:
         raise ValueError(f'Cannot open ground-gait USD: {path}')
     default = stage.GetDefaultPrim()
     if default.GetName() != 'snake_robot_v2':
-        if config['robot'].get('gait_model_adapter'):
+        if config['robot'].get('gait_model_adapter') or smooth_contact:
             raise ValueError('Adapted configuration does not match the loaded USD model')
         return config, None
     if (config['motion']['mode'] != 'joint_traveling_wave' or not config['robot'].get('free_root')
@@ -149,6 +152,12 @@ def adapt_ground_gait(config, *, asset_path=None):
     # Author only on the runtime derivative, never on the supplied asset.
     robot['contact']['mujoco'] = {'solref': [.008, 1.], 'priority': 1,
         'note': 'Synthetic numerical contact response; original 2 mm penetration gate retained'}
+    if smooth_contact:
+        robot['contact']['mujoco']['solimp'] = deepcopy(config['robot']['contact']['mujoco']['solimp'])
+        robot['contact']['mujoco']['note'] = (
+            'Synthetic contact-onset impedance candidate; only raw d0 changes from .9 to 0; '
+            'installed solver clamps effective impedance to at least .0001; '
+            'original 2 mm penetration and all repeatability gates retained')
     robot['gait_model_adapter'] = {'id': PROFILE, 'source_sha256': source_hash,
                                  'kinematics_reference': 'source_usd'}
     result['sensors']['mount_note'] = (
@@ -188,6 +197,32 @@ def apply_gait_model_contact(stage, robot):
         if prim.HasAPI(UsdPhysics.CollisionAPI):
             prim.CreateAttribute('mjc:solref', Sdf.ValueTypeNames.DoubleArray).Set(Vt.DoubleArray(settings['solref']))
             prim.CreateAttribute('mjc:priority', Sdf.ValueTypeNames.Int).Set(settings['priority'])
+            if 'solimp' in settings:
+                prim.CreateAttribute('mjc:solimp', Sdf.ValueTypeNames.DoubleArray).Set(Vt.DoubleArray(settings['solimp']))
+
+
+def gait_model_contact_readback(stage, robot):
+    """Read the opt-in materials from the serialized derivative, not the recipe."""
+    if 'solimp' not in robot.get('contact', {}).get('mujoco', {}):
+        return None
+    from pxr import UsdPhysics
+    colliders = []
+    for prim in stage.Traverse():
+        if prim.HasAPI(UsdPhysics.CollisionAPI):
+            solref = prim.GetAttribute('mjc:solref').Get()
+            solimp = prim.GetAttribute('mjc:solimp').Get()
+            priority = prim.GetAttribute('mjc:priority').Get()
+            if solref is None or solimp is None or priority is None:
+                raise ValueError(f'Runtime robot material was not authored: {prim.GetPath()}')
+            colliders.append({'prim_path': str(prim.GetPath()), 'solref': list(solref),
+                              'solimp': list(solimp), 'priority': priority})
+    settings = robot['contact']['mujoco']
+    if (len(colliders) != 14 or any(item['solref'] != settings['solref']
+            or item['solimp'] != settings['solimp'] or item['priority'] != settings['priority']
+            for item in colliders)):
+        raise ValueError('Serialized runtime robot contact materials differ from the declared recipe')
+    return {'schema': 'usd_runtime_contact_material_v1', 'source': 'serialized_robot_newton.usda',
+            'colliders': colliders}
 
 
 def compare_model_sources(urdf, usd, controller_names, adapter=None):

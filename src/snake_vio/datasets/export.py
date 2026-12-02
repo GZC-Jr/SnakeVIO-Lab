@@ -7,7 +7,7 @@ import shutil
 import uuid
 from snake_vio.common.io import WORKSPACE, inside, rollout_path, load_yaml, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence, validate_dataset
-from snake_vio.recording.capture_contract import contract_sha256, is_ground_capture, is_profiled_ground_capture
+from snake_vio.recording.capture_contract import contract_sha256, is_ground_capture, required_ground_repeats, is_terrain_capture
 import numpy as np
 
 
@@ -35,9 +35,9 @@ def export_dataset(source, repeat, dataset_id, task_root):
     sequence_id = source_metadata['sequence_id']
     source_config = load_yaml(source/'capture_config.yaml')
     ground = is_ground_capture(source_config)
-    profiled = is_profiled_ground_capture(source_config)
+    profiled = ground and required_ground_repeats(source_config) == 2
     if len(repeats) != (2 if profiled else 1):
-        raise ValueError('Profiled USD v2 requires two independent repeats; existing contracts require one')
+        raise ValueError('Profiled/terrain USD v2 requires two independent repeats; existing contracts require one')
     repeat_checks, repeat_metadata = [], []
     for repeated in repeats:
         check = validate_sequence(repeated)
@@ -111,6 +111,14 @@ def export_dataset(source, repeat, dataset_id, task_root):
                "repeat_sequences": {sequence_id: ['repeat/'+path.name for path in repeats] if profiled else 'repeat/'+repeats[0].name}
                    if sequence_id in ('S02','S03') or ground else {},
                "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})
+    if is_terrain_capture(source_config):
+        manifest = load_yaml(staging/'dataset_manifest.yaml')
+        manifest['scene_archives'] = {sequence_id: {
+            'manifest': f'sequences/{sequence_id}/scene/terrain_manifest.json',
+            'manifest_sha256': source_config['scene']['terrain']['asset_manifest_sha256'],
+            'self_contained': True, 'external_source_path_used_for_reading': False,
+        }}
+        write_yaml(staging/'dataset_manifest.yaml', manifest)
     if sequence_id=='S03' or ground:
         staged_dataset_check=validate_dataset(staging, require_independent_read=False) if ground else validate_dataset(staging)
         if not staged_dataset_check['passed']:
@@ -124,6 +132,10 @@ def export_dataset(source, repeat, dataset_id, task_root):
         import sys
         report=staging.parent/(staging.name+'_independent_read.json')
         reader=Path(__file__).with_name('archive_reader.py')
+        if is_terrain_capture(source_config):
+            reader=sequence/'provenance/source/src/snake_vio/datasets/archive_reader.py'
+            if not reader.is_file():
+                raise ValueError('Terrain dataset lacks its executable archived source reader')
         process=subprocess.run([sys.executable,'-B',str(reader),str(staging),'--staging','--report',str(report)],
             env=dict(os.environ,PYTHONPATH='',PYTHONDONTWRITEBYTECODE='1',CUDA_VISIBLE_DEVICES='-1'),
             capture_output=True,text=True)
@@ -147,7 +159,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser()
     parser.add_argument('rollout',type=Path)
     parser.add_argument('--repeat-rollout',type=Path,required=True,action='append',
-        help='Independent repeat; supply twice for the profiled S04/S05/S06 contract')
+        help='Independent repeat; supply twice for profiled S04/S05/S06 or terrain contracts')
     parser.add_argument('--dataset-id',required=True)
     default_task=os.environ.get('SNAKE_NEWTON_TASK_ROOT') or os.environ.get('SNAKE_TASK_ROOT')
     parser.add_argument('--task-root',type=Path,default=default_task,required=not default_task)

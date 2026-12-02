@@ -5,7 +5,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from snake_vio.common.io import CODE, load_yaml, write_json
 from snake_vio.simulation.model_audit import audit_urdf, audit_usd, sha256
-from snake_vio.simulation.usd_gait_adapter import apply_gait_model_contact, compare_model_sources
+from snake_vio.simulation.usd_gait_adapter import (
+    apply_gait_model_contact, compare_model_sources, gait_model_contact_readback,
+)
 
 
 def room_boxes(room):
@@ -186,11 +188,15 @@ def build_scene(config, output):
     derived_audit = audit_usd(derived)
     if derived_audit['unresolved'] or derived_audit['external_assets']:
         raise ValueError('Derived Newton model is not self-contained')
-    write_json(models / 'derivation.json', {'source_sha256':usd_audit['usd_sha256'],
+    derivation = {'source_sha256':usd_audit['usd_sha256'],
         'derived_sha256':sha256(derived),'synthetic':True,'material_changes':material_changes,
         'mass_overrides':robot['mass_override'],'base_constraint':robot['base_constraint'],
         'carrier':carrier,'fixed_root':not bool(carrier) and not free_root, 'contact':contact,
-        'derived_unresolved':derived_audit['unresolved']})
+        'derived_unresolved':derived_audit['unresolved']}
+    contact_readback = gait_model_contact_readback(Usd.Stage.Open(str(derived)), robot)
+    if contact_readback is not None:
+        derivation['runtime_contact_material_readback'] = contact_readback
+    write_json(models / 'derivation.json', derivation)
 
     cfg = InteractiveSceneCfg(num_envs=1, env_spacing=5.)
     drive = robot['drive']
@@ -213,11 +219,19 @@ def build_scene(config, output):
             collision_props=sim_utils.UsdPhysicsCollisionCfg() if collision else None),
             init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(pos)))
 
-    resolved_room = room_boxes(room)
-    for item in resolved_room:
-        setattr(cfg, item['name'], box(item['prim_path'], item['position'], item['size'],
-                                      item['color'], item['collision']))
-    if contact:
+    terrain = None
+    if room.get('terrain'):
+        from snake_vio.simulation.terrain_scene import prepare_terrain, TERRAIN_PRIM
+        terrain = prepare_terrain(config, output)
+        cfg.terrain = AssetBaseCfg(prim_path=TERRAIN_PRIM,
+            spawn=sim_utils.UsdFileCfg(usd_path=str(terrain[3])))
+        resolved_room = []
+    else:
+        resolved_room = room_boxes(room)
+        for item in resolved_room:
+            setattr(cfg, item['name'], box(item['prim_path'], item['position'], item['size'],
+                                          item['color'], item['collision']))
+    if contact and terrain is None:
         from isaaclab.sim.spawners.materials.physics_materials_cfg import UsdPhysicsRigidBodyMaterialCfg
         cfg.floor.spawn.physics_material = UsdPhysicsRigidBodyMaterialCfg(
             static_friction=contact['friction'], dynamic_friction=contact['friction'], restitution=0.)
@@ -250,14 +264,21 @@ def build_scene(config, output):
             renderer_cfg=NewtonWarpRendererCfg())
     scene = InteractiveScene(cfg)
     from isaaclab.sim.utils.stage import get_current_stage
-    write_json(output / 'scene_visuals.json', {
-        'schema': 'native_room_visuals_v1', 'visual_condition': room.get('visual_condition', 'textured'),
-        'boxes': audit_room_materials(get_current_stage(), resolved_room),
-        'geometry_policy': 'Same floor, wall tiles and cubes; colors do not change collision or dynamics',
-        'native_renderer': 'NewtonWarpRenderer',
-        'lighting': 'Unchanged NewtonWarpRendererCfg defaults: default directional light and ambient; shadows disabled',
-        'dome_intensity_note': 'Saved historical room field is not a spawned dome light in the kitless Newton backend',
-        'isp': 'CameraCfg default None; no exposure adjustment or image postprocessing'})
+    if terrain is not None:
+        from snake_vio.simulation.terrain_scene import install_terrain_physics, audit_terrain_stage
+        manifest, terrain_root, terrain_stats, _ = terrain
+        install_terrain_physics(scene, config, output, manifest, terrain_root, terrain_stats)
+        write_json(output/'scene_visuals.json', audit_terrain_stage(
+            get_current_stage(), manifest, terrain_root, terrain_stats))
+    else:
+        write_json(output / 'scene_visuals.json', {
+            'schema': 'native_room_visuals_v1', 'visual_condition': room.get('visual_condition', 'textured'),
+            'boxes': audit_room_materials(get_current_stage(), resolved_room),
+            'geometry_policy': 'Same floor, wall tiles and cubes; colors do not change collision or dynamics',
+            'native_renderer': 'NewtonWarpRenderer',
+            'lighting': 'Unchanged NewtonWarpRendererCfg defaults: default directional light and ambient; shadows disabled',
+            'dome_intensity_note': 'Saved historical room field is not a spawned dome light in the kitless Newton backend',
+            'isp': 'CameraCfg default None; no exposure adjustment or image postprocessing'})
     return scene, audit
 
 
@@ -265,6 +286,9 @@ def actual_model(scene, manager, config):
     """Record the imported model and public SDK order; never infer it from URDF counts."""
     robot = scene['snake']
     model = manager.backend.model
+    if config['scene'].get('terrain'):
+        from snake_vio.simulation.terrain_scene import audit_terrain_physics
+        audit_terrain_physics(scene, manager)
     names = list(robot.joint_names)
     robot_names = config['robot']['expected_usd_revolute_names']
     carrier = config['robot'].get('carrier')

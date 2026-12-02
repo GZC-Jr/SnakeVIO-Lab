@@ -1,0 +1,3 @@
+extends: MARSLAB_main_formal.yaml
+purpose: MarsLab Main Crater original route with the same declared smooth contact-onset candidate and unchanged acceptance gates
+robot: configs/robot/snake_marslab_main_smooth_contact.yaml

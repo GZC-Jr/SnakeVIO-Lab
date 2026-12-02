@@ -1,0 +1,6 @@
+extends: MARSLAB_jezero_formal.yaml
+sequence_id: MARSLAB_MAIN
+purpose: MarsLab Main Crater source relief and authored convex rocks under unchanged stable gait and terrestrial gravity
+robot: configs/robot/snake_marslab_main.yaml
+simulation: configs/simulation/marslab_capture.yaml
+scene: configs/scenes/marslab_main.yaml
