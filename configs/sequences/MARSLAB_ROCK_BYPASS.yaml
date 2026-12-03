@@ -1,0 +1,15 @@
+extends: MARSLAB_native_routes_base.yaml
+sequence_id: MARSLAB_ROCK_BYPASS
+purpose: Complete native stereo/IMU and actual joint-driven rock_bypass demonstration
+route_capture_duration_s: 120
+duration_s: 120
+robot: configs/robot/snake_marslab_route_rock_bypass.yaml
+motion: configs/motion/marslab_rock_bypass.yaml
+scene: configs/scenes/marslab_route_rock_bypass.yaml
+capture_profile:
+  motion: rock_bypass
+route_validation:
+  schema: terrain_route_behavior_v1
+  min_progress_m: 1.2
+  min_turn_deg: 20.0
+  min_obstacle_clearance_m: 0.04

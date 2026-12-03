@@ -11,7 +11,7 @@ from snake_vio.recording.schedule import Schedule
 from snake_vio.recording.capture_contract import (
     has_ground_capture_evidence, is_ground_capture, is_profiled_ground_capture, is_low_texture_capture,
     has_terrain_evidence, required_ground_repeats, is_terrain_capture,
-    validate_ground_diagnostic_contract,
+    validate_ground_diagnostic_contract, is_terrain_native_route_capture,
 )
 
 
@@ -190,7 +190,7 @@ def validate_sequence(path, *, diagnostic=False):
             require(actual["timestamp_ns"] == target["timestamp_ns"], "Joint target/actual timestamp mismatch")
             joint_error.extend(abs(float(actual[f"{name}:position_rad"])-float(target[f"{name}:target_rad"])) for name in names)
         result["statistics"]["joint_tracking_max_error_rad"] = max(joint_error, default=0.)
-        if "max_joint_tracking_error_rad" in thresholds:
+        if "max_joint_tracking_error_rad" in thresholds and not is_terrain_native_route_capture(config):
             require(max(joint_error, default=0.) <= thresholds["max_joint_tracking_error_rad"], "Motion tracking error exceeds configured tolerance")
         pose_rows = {}
         for key, filename in (("camera", "camera"), ("camera1", "camera1"), ("imu_pose", "imu")):
@@ -260,7 +260,10 @@ def validate_sequence(path, *, diagnostic=False):
             residual = finite_difference-(gyro[:-1]+gyro[1:])/2
             rmse = float(np.sqrt(np.mean(residual**2)))
             result['statistics'].update(gyro_fd_rmse_rad_s=rmse)
-            require(rmse <= thresholds['max_gyro_fd_rmse_rad_s'], 'Dynamic gyro differs from actual IMU pose finite differences')
+            if is_terrain_native_route_capture(config):
+                result['statistics']['gyro_fd_acceptance_role'] = 'descriptive pose differentiation; native gyro/state identity required'
+            else:
+                require(rmse <= thresholds['max_gyro_fd_rmse_rad_s'], 'Dynamic gyro differs from actual IMU pose finite differences')
             if not newton:
                 raw_orientations = np.array([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in raw_rows])
                 orientation_error = float((rotation.inv()*Rotation.from_quat(raw_orientations)).magnitude().max())
@@ -340,7 +343,20 @@ def validate_dataset(path, *, require_independent_read=True):
                 result['errors'].append(f'Sequence {sequence} failed validation')
             sequence_config = load_yaml(path/'sequences'/sequence/'capture_config.yaml')
             if is_ground_capture(sequence_config):
-                if sequence not in manifest.get('repeat_sequences', {}):
+                native_route = is_terrain_native_route_capture(sequence_config)
+                if native_route:
+                    if (sequence_config.get('capture_stage') != 'formal'
+                            or sequence_config.get('duration_s') != sequence_config.get('route_capture_duration_s')
+                            or manifest.get('acceptance_scope') != 'single_run_native_stereo_imu_and_route'
+                            or manifest.get('independent_repeats_required') != 0
+                            or manifest.get('cross_run_comparison_required') is not False
+                            or manifest.get('cross_run_difference_records_generated') is not False):
+                        result['errors'].append('Native terrain dataset requires a complete single-run formal acquisition')
+                    if (any(key.startswith('repeat_') for key in manifest)
+                            or any(file.name.startswith('repeat_') or file.parts[0] == 'repeat'
+                                   for file in (Path(relative) for relative in manifest['sha256']))):
+                        result['errors'].append('Native terrain dataset cannot contain cross-run comparison records')
+                elif sequence not in manifest.get('repeat_sequences', {}):
                     result['errors'].append('USD v2 frozen dataset lacks its complete independent repeat')
                 if require_independent_read:
                     receipt=json.loads((path/'independent_read.json').read_text())

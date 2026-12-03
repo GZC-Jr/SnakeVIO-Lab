@@ -460,7 +460,11 @@ def archive_replay_sources(output):
     return sources
 
 
-def fixed_cameras(spec, poses, local_bounds, width, height):
+def fixed_cameras(spec, poses, local_bounds, width, height, *, reference_heading_rad=0., observer_side='right'):
+    if not math.isfinite(reference_heading_rad) or observer_side not in ('left', 'right'):
+        raise ValueError('Observer heading must be finite and side must be left or right')
+    observer_rotation = Rotation.from_euler('z', reference_heading_rad)
+    side_sign = 1. if observer_side == 'left' else -1.
     rotations = Rotation.from_quat(poses[..., 3:].reshape(-1, 4)).as_matrix().reshape(poses.shape[:2] + (3, 3))
     world = np.einsum("nbij,bkj->nbki", rotations, local_bounds) + poses[..., None, :3]
     points = world.reshape(-1, 3)
@@ -470,8 +474,8 @@ def fixed_cameras(spec, poses, local_bounds, width, height):
     tangent_y = math.tan(math.radians(fovy / 2))
     tangent_x = tangent_y * width / height
     cameras = []
-    for name, direction in [("third_oblique", [.25, -.65, .9]), ("third_side", [0, -1, .18])]:
-        backward = np.asarray(direction, dtype=float)
+    for name, direction in [("third_oblique", [.25, side_sign*.65, .9]), ("third_side", [0, side_sign, .18])]:
+        backward = observer_rotation.apply(np.asarray(direction, dtype=float))
         backward /= np.linalg.norm(backward)
         quat = camera_quat(target + backward, target)
         rotation = Rotation.from_quat(quat[[1, 2, 3, 0]]).as_matrix()
@@ -481,7 +485,8 @@ def fixed_cameras(spec, poses, local_bounds, width, height):
         position = target + backward * max(distance, .35)
         spec.worldbody.add_camera(name=name, pos=position, quat=quat, fovy=fovy)
         cameras.append({"name": name, "position_world_m": position.tolist(),
-                        "quaternion_world_camera_wxyz": quat.tolist(), "fovy_deg": fovy})
+                        "quaternion_world_camera_wxyz": quat.tolist(), "fovy_deg": fovy,
+                        "reference_heading_rad": reference_heading_rad, "observer_side": observer_side})
     return cameras, {"minimum_m": low.tolist(), "maximum_m": high.tolist()}
 
 
@@ -636,7 +641,10 @@ def main(argv=None):
                         for item in native_room['boxes']]
         if native_boxes != resolved_room:
             raise ValueError('Replay room geometry/colors differ from archived native scene evidence')
-    observers, bounds = fixed_cameras(spec, poses, local_bounds, width, height)
+    route_observer = config.get('motion', {}).get('terrain_route', {})
+    observers, bounds = fixed_cameras(spec, poses, local_bounds, width, height,
+        reference_heading_rad=route_observer.get('reference_heading_rad', 0.),
+        observer_side=route_observer.get('bypass_side', 'right'))
     head_path = config["robot"]["prim_path"] + "/" + config["robot"]["head_relative"]
     head_id = body_paths.index(head_path)
     # Optical axes (+X right,+Y down,+Z forward) -> OpenGL (+X right,+Y up,-Z forward).
@@ -662,6 +670,10 @@ def main(argv=None):
     names = ["third_oblique", "third_side", "cam0", "cam1"]
     stereo_label = "NATIVE RGB" if native is not None else "OFFLINE GT"
     titles = ["GT / OBLIQUE", "GT / SIDE", f"{stereo_label} / LEFT (cam0)", f"{stereo_label} / RIGHT (cam1)"]
+    route_title = {'summit_straight': 'SUMMIT', 'crater_entry': 'CRATER ENTRY',
+                   'rock_bypass': 'ROCK BYPASS'}.get(route_observer.get('kind'))
+    if route_title:
+        titles[0] = route_title+' / GT OBLIQUE'
     band = 32
     video_size = (2 * width, 2 * (height + band))
     source_files = {name: {"path": str(path), "sha256": sha256(path)} for name, path in (
@@ -718,6 +730,7 @@ def main(argv=None):
         "stereo_calibration_note": "configured synthetic calibration; any archived native calibration snapshot is hashed in inputs",
         "stereo_intrinsic_matrix": [[fx, 0., width / 2], [0., fy, height / 2], [0., 0., 1.]],
         "layout": [["third_oblique", "third_side"], ["cam0", "cam1"]],
+        "panel_titles": titles,
         "fps": fps, "frames": count, "video_size": video_size, "sensor_resolution": [width, height],
         "duration_s": count / fps, "start_s": args.start_s, "end_s": end,
         "first_source_timestamp_ns": int(requested[0]), "last_source_timestamp_ns": int(requested[count - 1]),

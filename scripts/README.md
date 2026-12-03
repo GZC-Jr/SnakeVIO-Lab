@@ -176,3 +176,31 @@ Main配方同样只用 `--capture-stage smoke|formal|repeat`；静止放置与12
 该候选的实际约束阻抗下限由固定安装的内核截至0.0001；原始geom及contact的d0读回仍应为0。采集保存初始、记录原点、结束时的实际CUDA材料/身份数组，以及原100Hz接触节拍的原始混合参数。平面和地形均须通过同一独立材料验证，绑定配置、适配证据、序列化派生USD和14个实际机器人碰撞体。此改变可能增加沉降和滑移，不代表土壤动力学；不承诺确定性，也不放宽逐点重复容差。
 
 本轮该候选已因Jezero中性关节4秒静止COM漂移8.449mm超过5mm而关闭。匹配平面14秒单条回归通过，不能替代地形静止门禁。保留三份固定候选配方用于复核，不据此启动新的正式链或冻结；数值收紧与外部接触来源的已结束筛选配方已逐字节归档至本轮交付maintenance，旧记录中的展开配方和源码不改。
+## MarsLab 三路线原生演示
+
+用户取消跨次差异门禁后的新契约为 `usd_v2_terrain_native_routes_v1`。`MARSLAB_SUMMIT.yaml`、`MARSLAB_CRATER.yaml` 和 `MARSLAB_ROCK_BYPASS.yaml` 分别声明峰顶直行 60 秒、大坑内坡入口 60 秒、原始石块绕行 120 秒。每条均通过同一配方选择 `smoke`（14 秒）和 `formal`；新契约不接受 repeat 阶段，也不生成跨次差异记录。
+
+```bash
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+  --sequence configs/sequences/MARSLAB_SUMMIT.yaml --capture-stage smoke \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" --timeout-s 14400 \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/smoke.txt"
+IFS= read -r SMOKE_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/smoke.txt"
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+  --sequence configs/sequences/MARSLAB_SUMMIT.yaml --capture-stage formal \
+  --previous-environment "$ENVIRONMENT_ROLLOUT" --previous-smoke "$SMOKE_ROLLOUT" \
+  --timeout-s 14400 --last-output-file "$SNAKE_NEWTON_TASK_ROOT/formal.txt"
+IFS= read -r FORMAL_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/formal.txt"
+"$SNAKE_NEWTON_PYTHON" -B scripts/export_dataset.py "$FORMAL_ROLLOUT" \
+  --dataset-id "$NEW_DATASET_ID" --task-root "$SNAKE_NEWTON_TASK_ROOT/export"
+"$SNAKE_NEWTON_PYTHON" -B scripts/render_rollout.py --rollout "$FORMAL_ROLLOUT" \
+  --stereo-source native --composite-only --egl-device 0
+```
+
+入坑和绕石替换对应 sequence，保留实际 GPU 选择和足够监督时限。运行前按本文件既有方法激活保留环境。formal 必须引用同源码、同资产、同展开控制与传感器契约的已通过 smoke；诊断或不完整记录不能升级。导出不传 `--repeat-rollout`，仍必须完整校验和归档源码新进程独立读取。
+
+直行参考和绕石触发使用实际头部姿态 GT；绕石额外读取预声明源石块的已知位置，非图像感知或 VIO。全部推进仍由内部关节完成。新契约验证单次原生传感器与实际路线，历史运动性能作描述，旧冻结数据及旧契约的门禁保持原路径。实际完成情况以对应交付报告为准。
+
+峰顶与入坑沿用 0.25 rad / 0.5 Hz；绕石使用已有 S04 的 0.30 rad / 0.75 Hz 行波参数，并单独重新取得同配方原生短测。实际驱动、摩擦、重力、求解器和传感器不变。该变化提高实际关节运动频率，视频仍按原生 30 fps 播放。
+
+第三人称侧视相机按路线参考航向布置；左侧绕石使用对应侧视角，视锥覆盖同次记录的全部机器人刚体边界。相机变化只影响上排GT回放，原生RGB不变。交付的三个完整视频均通过回放核验，但绕石源数据因85帧对比度低于8未通过完整数据验收，不能导出冻结；峰顶与入坑已完成冻结和独立读取。原失败结果随视频保存。

@@ -1,0 +1,10 @@
+extends: snake_pitch_ground.yaml
+world_translation_m:
+- 0.04414062499999716
+- 0.0
+- 0.05617148010253899
+world_quaternion_xyzw:
+- 0.0
+- 0.0
+- 0.0
+- 1.0

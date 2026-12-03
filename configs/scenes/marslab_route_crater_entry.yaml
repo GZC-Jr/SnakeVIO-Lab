@@ -1,0 +1,7 @@
+name: marslab_route_crater_entry
+visual_condition: marslab_terrain
+terrain:
+  asset_manifest: assets/scenes/marslab_route_crater_entry/manifest.json
+  asset_manifest_sha256: 9db96f4ea1efb80eadecd941a66c4621e08776d16dc2a16ac89d10a8a8a21e1b
+  projection:
+    max_depth_error_m: 0.001

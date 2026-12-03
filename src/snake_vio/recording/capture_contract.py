@@ -1,4 +1,4 @@
-"""A smoke/repeat must use the same actual model, sensors and motion recipe."""
+"""Capture stages share the actual model, sensors, motion and declared acceptance."""
 import hashlib
 import json
 import math
@@ -9,10 +9,18 @@ import re
 GROUND_CAPTURE_CONTRACT = 'usd_v2_free_ground_capture_v1'
 PROFILED_GROUND_CAPTURE_CONTRACT = 'usd_v2_free_ground_capture_v2'
 TERRAIN_CAPTURE_CONTRACT = 'usd_v2_terrain_capture_v1'
+TERRAIN_NATIVE_ROUTES_CONTRACT = 'usd_v2_terrain_native_routes_v1'
 GROUND_DIAGNOSTIC_EVIDENCE = 'usd_v2_free_ground_diagnostic_v1'
 GROUND_MODEL_PROFILE = 'snake_robot_v2_ground_v1'
 SMOOTH_CONTACT_SOLIMP = (0., .95, .001, .5, 2.)
 GROUND_STAGES = {'smoke': 14., 'formal': 60., 'repeat': 60.}
+TERRAIN_NATIVE_ROUTE_STAGES = {'smoke': 14., 'formal': 60.}
+TERRAIN_NATIVE_ROUTES = {
+    'MARSLAB_SUMMIT': 'summit_straight',
+    'MARSLAB_CRATER': 'crater_entry',
+    'MARSLAB_ROCK_BYPASS': 'rock_bypass',
+}
+TERRAIN_NATIVE_ROUTE_DURATIONS_S = {'MARSLAB_SUMMIT': 60., 'MARSLAB_CRATER': 60., 'MARSLAB_ROCK_BYPASS': 120.}
 FAST_BASELINE_ARCHIVED_PATH = 'provenance/references/fast_baseline/gait_states.npz'
 NORMAL_TEXTURE_ARCHIVED_PATH = 'provenance/references/normal_texture'
 GROUND_PROFILES = {
@@ -26,18 +34,24 @@ GROUND_PROFILES = {
 def is_ground_capture(config):
     """A model/motion contract is explicit; a renamed diagnostic is not one."""
     return config.get('capture_contract_id') in (GROUND_CAPTURE_CONTRACT, PROFILED_GROUND_CAPTURE_CONTRACT,
-                                                 TERRAIN_CAPTURE_CONTRACT)
+                                                 TERRAIN_CAPTURE_CONTRACT, TERRAIN_NATIVE_ROUTES_CONTRACT)
 
 
 def is_terrain_capture(config):
-    return config.get('capture_contract_id') == TERRAIN_CAPTURE_CONTRACT
+    return config.get('capture_contract_id') in (TERRAIN_CAPTURE_CONTRACT, TERRAIN_NATIVE_ROUTES_CONTRACT)
+
+
+def is_terrain_native_route_capture(config):
+    """The user-authorized single-run sensor/route contract, never a relabelled diagnostic."""
+    return config.get('capture_contract_id') == TERRAIN_NATIVE_ROUTES_CONTRACT
 
 
 def has_terrain_evidence(config):
     """Include a one-way terrain diagnostic without granting freeze identity."""
     return is_terrain_capture(config) or (
         has_ground_capture_evidence(config)
-        and config.get('diagnostic_origin', {}).get('capture_contract_id') == TERRAIN_CAPTURE_CONTRACT)
+        and config.get('diagnostic_origin', {}).get('capture_contract_id') in
+        (TERRAIN_CAPTURE_CONTRACT, TERRAIN_NATIVE_ROUTES_CONTRACT))
 
 
 def is_profiled_ground_capture(config):
@@ -58,7 +72,15 @@ def is_low_texture_capture(config):
 
 
 def required_ground_repeats(config):
+    if is_terrain_native_route_capture(config):
+        return 0
     return 2 if is_profiled_ground_capture(config) or is_terrain_capture(config) else 1
+
+
+def ground_capture_stages(config):
+    if is_terrain_native_route_capture(config):
+        return dict(TERRAIN_NATIVE_ROUTE_STAGES, formal=config.get('route_capture_duration_s'))
+    return GROUND_STAGES
 
 
 def smooth_contact_enabled(config):
@@ -156,6 +178,44 @@ def _validate_terrain_profile(config):
         'max_joint_effort_nm': 1.0001, 'max_joint_velocity_rad_s': 4.,
         'min_ground_contact_fraction': .8, 'max_contact_slip_m_s': .1,
     }, 'terrain motion safety')
+
+
+def _validate_terrain_native_route_profile(config):
+    """Bind native acquisition and route identity without historical motion/restart gates."""
+    kind = TERRAIN_NATIVE_ROUTES.get(config.get('sequence_id'))
+    if kind is None or config.get('capture_profile') != dict(
+            model=GROUND_MODEL_PROFILE, motion=kind, scene='marslab_terrain'):
+        raise ValueError('Native terrain routes require their dedicated sequence and matching model/route/scene profile')
+    if config.get('route_capture_duration_s') != TERRAIN_NATIVE_ROUTE_DURATIONS_S[config['sequence_id']]:
+        raise ValueError('Native terrain route duration must match its declared 60/60/120-second route protocol')
+    terrain = config['scene'].get('terrain', {})
+    manifest = Path(terrain.get('asset_manifest', ''))
+    if (not terrain or manifest.is_absolute() or '..' in manifest.parts
+            or manifest.parts[:2] != ('assets', 'scenes')
+            or not re.fullmatch(r'[0-9a-f]{64}', terrain.get('asset_manifest_sha256', ''))):
+        raise ValueError('Native terrain routes require a hashed scene asset manifest')
+    motion = config['motion']
+    route = motion.get('terrain_route', {})
+    if (route.get('schema') != 'terrain_route_v1' or route.get('kind') != kind
+            or type(route.get('reference_heading_rad')) not in (int, float)
+            or not math.isfinite(route['reference_heading_rad'])
+            or motion.get('command_schedule') or motion.get('diagnostic') is True
+            or not config.get('route_validation')):
+        raise ValueError('Native terrain routes require a finite declared heading and explicit route evidence protocol')
+    if (config.get('terrain_validation', {}).get('protocol_id') != 'terrain_contact_v1'
+            or config['simulation'].get('gravity_world_m_s2') != [0., 0., -9.81]
+            or config['simulation'].get('solver', {}).get('use_mujoco_contacts') is not True
+            or smooth_contact_enabled(config)):
+        raise ValueError('Native terrain routes retain terrestrial gravity and the existing native contact provider')
+    if any(key.startswith('max_repeat_') for key in config['validation']):
+        raise ValueError('Native terrain routes do not declare cross-run comparison thresholds')
+    _bounds(config['validation'], {
+        'min_image_std': 8., 'timestamp_tolerance_ns': 1, 'sensor_time_tolerance_s': 1e-6,
+        'quaternion_norm_tolerance': 1e-5, 'extrinsic_tolerance_m': 1e-4,
+        'extrinsic_rotation_tolerance_rad': 1e-4, 'projection_tolerance_px': 6.,
+        'solver_clock_tolerance_s': 1e-6, 'max_native_gyro_state_error_rad_s': 2e-6,
+        'max_native_force_state_error_m_s2': .0002,
+    }, 'single-run native sensor acceptance')
 
 
 def _bounds(values, bounds, label):
@@ -264,7 +324,9 @@ def validate_ground_contract(config, *, require_adapted=True):
         raise ValueError('Missing explicit USD v2 free-ground sensor capture contract')
     if config.get('diagnostic_origin') or config.get('diagnostic_evidence_id'):
         raise ValueError('A derived gait diagnostic cannot be promoted into a capture contract')
-    if is_terrain_capture(config):
+    if is_terrain_native_route_capture(config):
+        _validate_terrain_native_route_profile(config)
+    elif is_terrain_capture(config):
         _validate_terrain_profile(config)
     elif is_profiled_ground_capture(config):
         _validate_ground_profile(config)
@@ -272,7 +334,10 @@ def validate_ground_contract(config, *, require_adapted=True):
         raise ValueError('USD v2 free-ground capture has a dedicated sequence ID')
     _validate_ground_native(config, require_adapted=require_adapted)
     stage = config.get('capture_stage')
-    if stage not in GROUND_STAGES or config.get('duration_s') != GROUND_STAGES[stage]:
+    stages = ground_capture_stages(config)
+    if is_terrain_native_route_capture(config) and (stage not in stages or config.get('duration_s') != stages[stage]):
+        raise ValueError('Native terrain routes require exactly 14 s smoke or their declared complete formal duration; no repeat stage')
+    if stage not in stages or config.get('duration_s') != stages[stage]:
         raise ValueError('USD v2 stages require exactly 14 s smoke or 60 s formal/repeat')
     if config.get('gait_control', 'wave') != 'wave':
         raise ValueError('Formal USD v2 capture requires its declared moving control')
@@ -288,11 +353,15 @@ def validate_ground_diagnostic_contract(config, *, require_adapted=True):
         raise ValueError('Native ground diagnostic duration must be finite and positive')
     _validate_ground_native(config, require_adapted=require_adapted, diagnostic=True)
     if has_terrain_evidence(config):
+        if config.get('diagnostic_origin', {}).get('capture_contract_id') == TERRAIN_NATIVE_ROUTES_CONTRACT:
+            raise ValueError('Native terrain routes use smoke/formal stages, not derived diagnostics')
         _validate_terrain_profile(config)
 
 
 def _validate_ground_native(config, *, require_adapted, diagnostic=False):
     robot, simulation, motion, sensors = (config[key] for key in ('robot', 'simulation', 'motion', 'sensors'))
+    if motion.get('terrain_route') and not is_terrain_native_route_capture(config):
+        raise ValueError('Terrain route control requires the explicit single-run native route contract')
     validate_smooth_contact_config(config, require_adapted=require_adapted)
     if (robot.get('free_root') is not True or robot.get('carrier')
             or robot.get('base_constraint') != 'free_floating_no_root_drives'
@@ -315,7 +384,7 @@ def _validate_ground_native(config, *, require_adapted, diagnostic=False):
         raise ValueError('USD v2 capture requires the declared native Newton backend')
     if (sensors.get('camera_hz'), sensors.get('imu_hz'), simulation.get('joint_hz'), simulation.get('gt_hz')) != (30, 200, 100, 200):
         raise ValueError('USD v2 capture requires 30 Hz stereo, 200 Hz IMU/GT and 100 Hz joints')
-    if not config.get('locomotion_validation') and not config.get('steering_validation'):
+    if not is_terrain_native_route_capture(config) and not config.get('locomotion_validation') and not config.get('steering_validation'):
         raise ValueError('USD v2 sensor capture also requires declared motion/contact acceptance')
     if 'heading_feedback' in motion:
         from snake_vio.motion.heading_control import heading_config
@@ -367,6 +436,8 @@ def apply_capture_options(config, *, mode, capture_stage=None, duration_s=None, 
     the separate free-root gait diagnostic.
     """
     ground = is_ground_capture(config)
+    if is_terrain_native_route_capture(config) and mode == 'gait-check':
+        raise ValueError('Native terrain routes use collect smoke/formal, not gait diagnostics')
     if (is_profiled_ground_capture(config) or is_terrain_capture(config)) and mode == 'gait-check':
         if capture_stage is not None:
             raise ValueError('--capture-stage is only valid with --mode collect')
@@ -382,7 +453,7 @@ def apply_capture_options(config, *, mode, capture_stage=None, duration_s=None, 
                       diagnostic_evidence_id=GROUND_DIAGNOSTIC_EVIDENCE)
         config['motion']['diagnostic'] = True
         ground = False
-    durations = GROUND_STAGES if ground else {'smoke': 10., 'formal': 60., 'repeat': 10.}
+    durations = ground_capture_stages(config) if ground else {'smoke': 10., 'formal': 60., 'repeat': 10.}
     if capture_stage is not None:
         if mode != 'collect':
             raise ValueError('--capture-stage is only valid with --mode collect')
@@ -423,7 +494,7 @@ def capture_contract(config):
     if is_ground_capture(config):
         for key in ('capture_contract_id', 'record_sensors', 'locomotion_validation', 'steering_validation',
                     'command_schedule_validation', 'capture_profile', 'task_motion_validation', 'texture_validation', 'visual_validation',
-                    'terrain_validation'):
+                    'terrain_validation', 'route_validation', 'route_capture_duration_s'):
             if key in config:
                 result[key] = config[key]
     return result

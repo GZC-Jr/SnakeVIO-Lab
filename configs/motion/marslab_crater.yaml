@@ -1,0 +1,12 @@
+extends: pitch_heading.yaml
+recipe_id: marslab_crater_gt_v1
+source_reference: Joint-driven travel from the original Main Crater rim toward its interior; bounded head-pose GT heading control
+heading_feedback:
+  reference_heading_rad: 3.141592653589793
+locomotion_goal:
+  direction_world_xy: [-1.0, 0.0]
+  direction_definition: Fixed world -X, toward the source crater interior
+terrain_route:
+  schema: terrain_route_v1
+  kind: crater_entry
+  reference_heading_rad: 3.141592653589793

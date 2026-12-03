@@ -108,6 +108,42 @@ def test_contact_surface_mismatch_retains_measured_failure_evidence(tmp_path):
     assert result['surface_correspondence']['contact_height_correspondence_max_abs_m'] == pytest.approx(.001)
 
 
+def test_native_routes_describe_solver_witness_gap_but_still_reject_source_geometry_mismatch(tmp_path):
+    from snake_vio.recording.capture_contract import TERRAIN_NATIVE_ROUTES_CONTRACT
+    from test_terrain_route import motion as route_motion
+    config, model, states, payload = evidence(tmp_path)
+    manifest = json.loads((tmp_path/'terrain_contact_manifest.json').read_text())
+    persistence = ContactPairPersistence()
+    for index, sample in enumerate(payload['samples']):
+        sample['position_world_m'][0][2] += .001
+        pose = states['terrain_body_pose_xyzw'][index]
+        velocity = states['terrain_body_velocity_world'][index]
+        observed = terrain_contact_observations(manifest, sample['geom_pairs'], sample['distance_m'],
+            sample['force_torque_contact_frame'], sample['position_world_m'], sample['frame_world'],
+            pose[:, :3], velocity, min_support_normal_world_z=.5,
+            com_world_m=states['com_world_m'][index])
+        for key, value in terrain_state_values(observed, pose, velocity).items():
+            states[key][index] = value
+        sample['terrain_contacts'] = observed['contacts']
+        sample['terrain_pair_persistence'] = persistence.observe(sample['time_s'], observed['contacts'])
+    (tmp_path/'contact/forces.json').write_text(json.dumps(payload))
+    assert not validate_terrain_evidence(tmp_path, config, model, states)['passed']
+    config['capture_contract_id'] = TERRAIN_NATIVE_ROUTES_CONTRACT
+    config['motion'].update(route_motion('summit_straight'))
+    result = validate_terrain_evidence(tmp_path, config, model, states)
+    assert result['passed'], result['errors']
+    surface = result['surface_correspondence']
+    assert surface['native_route_acceptance_passed'] and surface['witness_point_errors']
+    assert not surface['passed'] and surface['contact_height_correspondence_max_abs_m'] == pytest.approx(.001)
+    with np.load(tmp_path/'terrain_compiled_heightfield.npz') as data:
+        values = {key: data[key] for key in data.files}
+    values['heights_m'] += .001
+    np.savez(tmp_path/'terrain_compiled_heightfield.npz', **values)
+    result = validate_terrain_evidence(tmp_path, config, model, states)
+    assert not result['passed']
+    assert result['surface_correspondence']['geometry_errors']
+
+
 def test_undefined_inactive_candidate_is_preserved_and_recomputed_offline(tmp_path):
     config, model, states, payload = evidence(tmp_path)
     sample = payload['samples'][10]

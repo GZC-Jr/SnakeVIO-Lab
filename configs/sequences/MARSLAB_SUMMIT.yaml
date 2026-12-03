@@ -1,0 +1,16 @@
+extends: MARSLAB_native_routes_base.yaml
+sequence_id: MARSLAB_SUMMIT
+purpose: Complete native stereo/IMU and actual joint-driven summit_straight demonstration
+route_capture_duration_s: 60
+duration_s: 60
+robot: configs/robot/snake_marslab_route_summit_straight.yaml
+motion: configs/motion/marslab_summit.yaml
+scene: configs/scenes/marslab_route_summit_straight.yaml
+capture_profile:
+  motion: summit_straight
+route_validation:
+  schema: terrain_route_behavior_v1
+  min_progress_m: 0.3
+  max_cross_track_m: 0.25
+  max_heading_error_deg: 30.0
+  max_summit_distance_m: 0.15

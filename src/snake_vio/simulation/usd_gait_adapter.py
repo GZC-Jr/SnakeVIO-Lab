@@ -14,7 +14,7 @@ from snake_vio.common.io import CODE
 from snake_vio.motion.kinematics import (
     JointTransform, UrdfKinematics, audit_gait_kinematics, compare_urdf_to_newton,
 )
-from snake_vio.recording.capture_contract import validate_smooth_contact_config
+from snake_vio.recording.capture_contract import is_terrain_native_route_capture, validate_smooth_contact_config
 from snake_vio.simulation.model_audit import compare_models, sha256
 
 
@@ -152,6 +152,10 @@ def adapt_ground_gait(config, *, asset_path=None):
     # Author only on the runtime derivative, never on the supplied asset.
     robot['contact']['mujoco'] = {'solref': [.008, 1.], 'priority': 1,
         'note': 'Synthetic numerical contact response; original 2 mm penetration gate retained'}
+    if is_terrain_native_route_capture(config):
+        robot['contact']['mujoco']['note'] = (
+            'Synthetic numerical contact response retained; physical metrics are descriptive '
+            'under the explicit single-run native-route sensor contract')
     if smooth_contact:
         robot['contact']['mujoco']['solimp'] = deepcopy(config['robot']['contact']['mujoco']['solimp'])
         robot['contact']['mujoco']['note'] = (

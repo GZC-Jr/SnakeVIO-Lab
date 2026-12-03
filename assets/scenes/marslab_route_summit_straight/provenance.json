@@ -1,0 +1,619 @@
+{
+  "schema": "marslab_crop_conversion_v1",
+  "source_sha256": "e805609c258854fc06ce45cceee6e8718f54bc10524c2e8f9094ddea821446ba",
+  "source_commit": "a406ca245bfbdf0faaff262a3c63d76110237e3d",
+  "source_prim": "/World/MarsTerrain/VisualMesh",
+  "source_package_members": [
+    {
+      "path": "terrain_scene.usdc",
+      "bytes": 252669774
+    },
+    {
+      "path": "0/terrain_albedo_mars_enhanced.png",
+      "bytes": 620982293
+    }
+  ],
+  "source_layer_custom_data": {},
+  "source_grid_shape": [
+    2049,
+    2049
+  ],
+  "source_grid_cell_m": [
+    0.244140625,
+    0.244140625
+  ],
+  "source_grid_inclusive_rows_cols": [
+    [
+      908,
+      1168
+    ],
+    [
+      702,
+      962
+    ]
+  ],
+  "source_origin_m": [
+    -46.875,
+    -3.41796875,
+    21.521005630493164
+  ],
+  "geometry_scale": 1.0,
+  "rotation": "identity",
+  "source_roughness": 0.8999999761581421,
+  "texture_conversion": {
+    "source_image_sha256": "a4c85f7127fbcf85bdf63804cf9dca1a868357a99d1f72e10f11233a2cb8b66c",
+    "source_size_px": [
+      20000,
+      20000
+    ],
+    "crop_box_left_top_right_bottom_px": [
+      6853,
+      8865,
+      9397,
+      11409
+    ],
+    "output_size_px": [
+      2544,
+      2544
+    ],
+    "resampling": "none; original RGB pixel bytes retained",
+    "uv_convention": "lower_left",
+    "uv_mapping": "u'=(u*W-left)/crop_width; v'=1-((1-v)*H-top)/crop_height",
+    "padding_pixels": 2
+  },
+  "omitted_instances_outside_crop": [],
+  "geometry_policy": "Retain source triangle planes; subtract one origin; no smoothing or terrain scaling",
+  "collision_policy": "Retain all source visual triangles and the complete collision grid; five source-index slices use independent min-zero heightfields with the original world heights; no smoothing, scale change or hidden support plane",
+  "native_stage_policy": "Visual geometry/material only; no imported gravity, PhysicsScene, collisions, lights, or robot",
+  "collision_audit": {
+    "query_count": 145200,
+    "query_seed": 42,
+    "max_height_error_m": 2.384185791015625e-07,
+    "rms_height_error_m": 2.5131660228273798e-08,
+    "max_normal_error_deg": 0.00015762705624010047,
+    "source_top_triangles": 135200,
+    "source_cells_covered_exactly_once": true,
+    "native_height_samples": 68697,
+    "tiles": [
+      {
+        "id": "central",
+        "label": "/World/Terrain/Collision/central",
+        "rows": [
+          117,
+          147
+        ],
+        "cols": [
+          117,
+          143
+        ],
+        "grid_shape": [
+          31,
+          27
+        ],
+        "raw_height_range_m": [
+          -0.4007740020751953,
+          0.0062046051025390625
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          0.4069786071777344
+        ],
+        "shape_translation_world_m": [
+          0.0,
+          0.48828125,
+          -0.4007740020751953
+        ],
+        "query_count": 1680,
+        "max_height_error_m": 1.3067595505678042e-08,
+        "max_normal_error_deg": 9.80911239371097e-06
+      },
+      {
+        "id": "left",
+        "label": "/World/Terrain/Collision/left",
+        "rows": [
+          0,
+          260
+        ],
+        "cols": [
+          0,
+          117
+        ],
+        "grid_shape": [
+          261,
+          118
+        ],
+        "raw_height_range_m": [
+          -6.226616859436035,
+          -0.07509422302246094
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          6.151522636413574
+        ],
+        "shape_translation_world_m": [
+          -17.4560546875,
+          0.0,
+          -6.226616859436035
+        ],
+        "query_count": 65318,
+        "max_height_error_m": 2.384185791015625e-07,
+        "max_normal_error_deg": 0.00015762705624010047
+      },
+      {
+        "id": "right",
+        "label": "/World/Terrain/Collision/right",
+        "rows": [
+          0,
+          260
+        ],
+        "cols": [
+          143,
+          260
+        ],
+        "grid_shape": [
+          261,
+          118
+        ],
+        "raw_height_range_m": [
+          -3.4800167083740234,
+          -0.21186065673828125
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          3.268156051635742
+        ],
+        "shape_translation_world_m": [
+          17.4560546875,
+          0.0,
+          -3.4800167083740234
+        ],
+        "query_count": 65384,
+        "max_height_error_m": 1.1920928955078125e-07,
+        "max_normal_error_deg": 7.88065912254074e-05
+      },
+      {
+        "id": "bottom",
+        "label": "/World/Terrain/Collision/bottom",
+        "rows": [
+          0,
+          117
+        ],
+        "cols": [
+          117,
+          143
+        ],
+        "grid_shape": [
+          118,
+          27
+        ],
+        "raw_height_range_m": [
+          -3.5982093811035156,
+          -0.1296253204345703
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          3.4685840606689453
+        ],
+        "shape_translation_world_m": [
+          0.0,
+          -17.4560546875,
+          -3.5982093811035156
+        ],
+        "query_count": 6543,
+        "max_height_error_m": 1.1920928955078125e-07,
+        "max_normal_error_deg": 7.842644073632101e-05
+      },
+      {
+        "id": "top",
+        "label": "/World/Terrain/Collision/top",
+        "rows": [
+          147,
+          260
+        ],
+        "cols": [
+          117,
+          143
+        ],
+        "grid_shape": [
+          114,
+          27
+        ],
+        "raw_height_range_m": [
+          -1.023977279663086,
+          -0.05156517028808594
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          0.972412109375
+        ],
+        "shape_translation_world_m": [
+          0.0,
+          17.9443359375,
+          -1.023977279663086
+        ],
+        "query_count": 6275,
+        "max_height_error_m": 0.0,
+        "max_normal_error_deg": 1.7075472925031877e-06
+      }
+    ],
+    "method": "Source triangle centroids plus 10,000 random XY; per-tile float32 normalized heightfield reconstruction",
+    "limits": "Surface equivalence only; below-surface volumes and seam manifolds differ; native GPU safety and repeatability require new runs"
+  },
+  "tool_versions": {
+    "usd": "0.26.8",
+    "numpy": "2.5.5",
+    "Pillow": "12.3.0"
+  },
+  "conversion_function": "snake_vio.simulation.terrain_assets.convert_regular_marslab_crop",
+  "parameters": {
+    "asset_id": "marslab_route_summit_straight",
+    "center_source_xy": [
+      -46.875,
+      -3.41796875
+    ],
+    "origin_source_xy": [
+      -46.875,
+      -3.41796875
+    ],
+    "half_cells": 130,
+    "route_length_m": 1.7,
+    "collision_partition": {
+      "schema_version": "source_aligned_heightfield_partition_v1",
+      "index_convention": "inclusive_vertex_indices",
+      "geometry": "collision.npz",
+      "central_tile_id": "central",
+      "tiles": [
+        {
+          "id": "central",
+          "rows": [
+            117,
+            147
+          ],
+          "cols": [
+            117,
+            143
+          ],
+          "label": "/World/Terrain/Collision/central"
+        },
+        {
+          "id": "left",
+          "rows": [
+            0,
+            260
+          ],
+          "cols": [
+            0,
+            117
+          ],
+          "label": "/World/Terrain/Collision/left"
+        },
+        {
+          "id": "right",
+          "rows": [
+            0,
+            260
+          ],
+          "cols": [
+            143,
+            260
+          ],
+          "label": "/World/Terrain/Collision/right"
+        },
+        {
+          "id": "bottom",
+          "rows": [
+            0,
+            117
+          ],
+          "cols": [
+            117,
+            143
+          ],
+          "label": "/World/Terrain/Collision/bottom"
+        },
+        {
+          "id": "top",
+          "rows": [
+            147,
+            260
+          ],
+          "cols": [
+            117,
+            143
+          ],
+          "label": "/World/Terrain/Collision/top"
+        }
+      ],
+      "coverage": {
+        "cell_interiors": "exactly_once",
+        "shared_boundary_vertices": "allowed",
+        "source_cells": 67600,
+        "source_top_triangles": 135200
+      },
+      "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+      "shape_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "seam_guard": {
+        "central_tile_id": "central",
+        "minimum_robot_collision_aabb_clearance_m": 0.25,
+        "violation": "fail"
+      },
+      "surface_equivalence_budget": {
+        "max_height_m": 1e-06,
+        "max_normal_deg": 0.001,
+        "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+      }
+    },
+    "route_definition": {
+      "schema": "marslab_source_route_v1",
+      "kind": "summit_straight",
+      "reference_heading_rad": 0.0,
+      "waypoints_xy_m": [
+        [
+          0.04414062499999716,
+          0.0
+        ],
+        [
+          1.8441406249999972,
+          0.0
+        ]
+      ],
+      "complexity_policy": "descriptive_only_user_scope_20261203",
+      "landform": {
+        "summit_xyz_source_m": [
+          -46.630859375,
+          -3.41796875,
+          21.527210235595703
+        ],
+        "summit_xy_m": [
+          0.24414062499999717,
+          0.0
+        ],
+        "local_maximum_8_neighbors_verified": true,
+        "neighbor_xyz_source_m": [
+          [
+            -46.875,
+            -3.173828125,
+            21.52165985107422
+          ],
+          [
+            -46.630859375,
+            -3.173828125,
+            21.52693748474121
+          ],
+          [
+            -46.38671875,
+            -3.173828125,
+            21.520692825317383
+          ],
+          [
+            -46.875,
+            -3.41796875,
+            21.521005630493164
+          ],
+          [
+            -46.38671875,
+            -3.41796875,
+            21.52123260498047
+          ],
+          [
+            -46.875,
+            -3.662109375,
+            21.51573371887207
+          ],
+          [
+            -46.630859375,
+            -3.662109375,
+            21.522480010986328
+          ],
+          [
+            -46.38671875,
+            -3.662109375,
+            21.516769409179688
+          ]
+        ],
+        "minimum_neighbor_drop_m": 0.0002727508544921875,
+        "five_metre_ring_samples_xyz_source_m": [
+          [
+            -41.630859375,
+            -3.41796875,
+            21.0142822265625
+          ],
+          [
+            -42.01146171244356,
+            -1.504551588174551,
+            21.064161625732396
+          ],
+          [
+            -43.09532546906726,
+            0.11756515593273731,
+            21.186872128823552
+          ],
+          [
+            -44.71744221317455,
+            1.201428912556434,
+            21.34451260079322
+          ],
+          [
+            -46.630859375,
+            1.58203125,
+            21.43327194213867
+          ],
+          [
+            -48.54427653682545,
+            1.201428912556434,
+            21.461615399825384
+          ],
+          [
+            -50.16639328093274,
+            0.11756515593273775,
+            21.433847828192107
+          ],
+          [
+            -51.25025703755644,
+            -1.5045515881745506,
+            21.292649204247716
+          ],
+          [
+            -51.630859375,
+            -3.4179687499999996,
+            21.11589553833008
+          ],
+          [
+            -51.25025703755644,
+            -5.331385911825448,
+            21.06353299021392
+          ],
+          [
+            -50.16639328093274,
+            -6.953502655932738,
+            21.071139405418258
+          ],
+          [
+            -48.54427653682545,
+            -8.037366412556432,
+            21.114925827907115
+          ],
+          [
+            -46.630859375,
+            -8.41796875,
+            21.198762512207033
+          ],
+          [
+            -44.71744221317455,
+            -8.037366412556434,
+            21.232762492779443
+          ],
+          [
+            -43.09532546906726,
+            -6.953502655932739,
+            21.15268869497887
+          ],
+          [
+            -42.01146171244357,
+            -5.331385911825452,
+            21.025848838641117
+          ]
+        ],
+        "five_metre_ring_minimum_drop_m": 0.06559483577031955,
+        "interpretation": "Strict source-grid local maximum on the central Jezero ridge. The local window, not a global Mars mountain summit."
+      },
+      "requested_native_duration_s": 60,
+      "planned_head_envelope_world_xy_m": [
+        [
+          -0.25585937500000283,
+          -0.3
+        ],
+        [
+          1.8441406249999972,
+          0.3
+        ]
+      ]
+    },
+    "route_predeclaration_sha256": "21712344e7ccce0bf20416acef0ac315ef56426c44308cb984d3016ef0090163"
+  },
+  "license_status": "Whole-package license not supplied; local research only",
+  "collision_unpartitioned_reference_audit": {
+    "query_count": 145200,
+    "query_seed": 42,
+    "max_height_error_m": 2.384185791015625e-07,
+    "rms_height_error_m": 4.6240395833290155e-08,
+    "max_normal_error_deg": 0.00015821326409765587,
+    "method": "Triangle centroids plus 10,000 random XY; float32 normalized heightfield reconstruction"
+  },
+  "collision_partition": {
+    "schema_version": "source_aligned_heightfield_partition_v1",
+    "index_convention": "inclusive_vertex_indices",
+    "geometry": "collision.npz",
+    "central_tile_id": "central",
+    "tiles": [
+      {
+        "id": "central",
+        "rows": [
+          117,
+          147
+        ],
+        "cols": [
+          117,
+          143
+        ],
+        "label": "/World/Terrain/Collision/central"
+      },
+      {
+        "id": "left",
+        "rows": [
+          0,
+          260
+        ],
+        "cols": [
+          0,
+          117
+        ],
+        "label": "/World/Terrain/Collision/left"
+      },
+      {
+        "id": "right",
+        "rows": [
+          0,
+          260
+        ],
+        "cols": [
+          143,
+          260
+        ],
+        "label": "/World/Terrain/Collision/right"
+      },
+      {
+        "id": "bottom",
+        "rows": [
+          0,
+          117
+        ],
+        "cols": [
+          117,
+          143
+        ],
+        "label": "/World/Terrain/Collision/bottom"
+      },
+      {
+        "id": "top",
+        "rows": [
+          147,
+          260
+        ],
+        "cols": [
+          117,
+          143
+        ],
+        "label": "/World/Terrain/Collision/top"
+      }
+    ],
+    "coverage": {
+      "cell_interiors": "exactly_once",
+      "shared_boundary_vertices": "allowed",
+      "source_cells": 67600,
+      "source_top_triangles": 135200
+    },
+    "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+    "shape_scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "seam_guard": {
+      "central_tile_id": "central",
+      "minimum_robot_collision_aabb_clearance_m": 0.25,
+      "violation": "fail"
+    },
+    "surface_equivalence_budget": {
+      "max_height_m": 1e-06,
+      "max_normal_deg": 0.001,
+      "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+    }
+  },
+  "route_predeclaration_sha256": "21712344e7ccce0bf20416acef0ac315ef56426c44308cb984d3016ef0090163",
+  "route_geometry_policy": "Explicit metre/world XY path; source is only translated, robot yaw follows the first path segment; complexity is descriptive under the user-revised single-run scope"
+}

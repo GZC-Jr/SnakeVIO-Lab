@@ -1,0 +1,7 @@
+name: marslab_route_rock_bypass
+visual_condition: marslab_terrain
+terrain:
+  asset_manifest: assets/scenes/marslab_route_rock_bypass/manifest.json
+  asset_manifest_sha256: 4b1bfeb8025e565864fa715035940cf5c5b842587efff30b175aacbe8b9cb2b5
+  projection:
+    max_depth_error_m: 0.001

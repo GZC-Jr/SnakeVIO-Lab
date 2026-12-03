@@ -1,0 +1,812 @@
+{
+  "schema": "marslab_crop_conversion_v2",
+  "source_sha256": "522b44b8e53dfc5c734b5caa42e01771084358684a9d8a1fc285892017087774",
+  "source_commit": "a406ca245bfbdf0faaff262a3c63d76110237e3d",
+  "source_prim": "/World/Terrain/MarsTerrain/VisualMesh",
+  "source_package_members": [
+    {
+      "path": "main_crater.usdc",
+      "bytes": 252742413
+    },
+    {
+      "path": "0/rock_015_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_015_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_014_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_014_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_013_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_013_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_012_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_012_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_011_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_011_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_010_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_010_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_009_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_009_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_008_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_008_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_007_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_007_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_006_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_006_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_005_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_005_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_004_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_004_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_003_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_003_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_002_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_002_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "0/rock_001_roughness.png",
+      "bytes": 566
+    },
+    {
+      "path": "0/rock_001_albedo.png",
+      "bytes": 1896013
+    },
+    {
+      "path": "1/terrain_albedo_mars_enhanced.png",
+      "bytes": 375046472
+    }
+  ],
+  "source_layer_custom_data": {
+    "rockycomposer": {
+      "counts": {
+        "prototypes_used": 15,
+        "rocks_clamped": 0,
+        "rocks_in_csv": 15758,
+        "rocks_placed": 15752,
+        "rocks_skipped_out_of_bbox": 6
+      },
+      "input_paths": {
+        "rock_csv": "../../tmp/main_crater_rocks_xl.csv",
+        "rock_library": "../../../RockAssetGen/out/glb_library/rock_library.usda",
+        "terrain": "../../../HiRISEGen/out/main_crater_hq/terrain_scene.usda"
+      },
+      "license_attribution": {
+        "author": "Ivan Vakulko (https://sketchfab.com/milos4)",
+        "license": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+        "origin": "glb_extras",
+        "source": "https://sketchfab.com/3d-models/mars-rocks-9f5c946255a24f1cb630ea95dceea587",
+        "title": "Mars Rocks"
+      },
+      "seed": 42,
+      "version": "0.1.0"
+    }
+  },
+  "source_grid_shape": [
+    2049,
+    2049
+  ],
+  "source_grid_cell_m": [
+    1.7578125,
+    1.7578125
+  ],
+  "source_grid_inclusive_rows_cols": [
+    [
+      1008,
+      1044
+    ],
+    [
+      1474,
+      1510
+    ]
+  ],
+  "source_origin_m": [
+    822.65625,
+    -3.515625,
+    356.92974853515625
+  ],
+  "geometry_scale": 1.0,
+  "rotation": "identity",
+  "source_roughness": 0.8999999761581421,
+  "texture_conversion": {
+    "source_image_sha256": "1f7cabc43197ae8693d7f2a64b0c4112254c6530f0e644261c144f2cdc8f4ff0",
+    "source_size_px": [
+      12288,
+      12288
+    ],
+    "crop_box_left_top_right_bottom_px": [
+      8842,
+      6046,
+      9062,
+      6266
+    ],
+    "output_size_px": [
+      220,
+      220
+    ],
+    "resampling": "none; original RGB pixel bytes retained",
+    "uv_convention": "lower_left",
+    "uv_mapping": "u'=(u*W-left)/crop_width; v'=1-((1-v)*H-top)/crop_height",
+    "padding_pixels": 2
+  },
+  "omitted_instances_outside_crop": [
+    {
+      "prim": "/World/Rocks/Instancer",
+      "count": 15750,
+      "retained_count": 2,
+      "predicate": "Only instances with disjoint transformed XY AABBs omitted"
+    }
+  ],
+  "geometry_policy": "Retain source triangle planes; subtract one origin; no smoothing or terrain scaling",
+  "collision_policy": "Retain all source visual triangles and the complete collision grid; five source-index slices use independent min-zero heightfields with the original world heights; no smoothing, scale change or hidden support plane",
+  "native_stage_policy": "Visual geometry/material only; no imported gravity, PhysicsScene, collisions, lights, or robot",
+  "collision_audit": {
+    "query_count": 12592,
+    "query_seed": 42,
+    "max_height_error_m": 9.447411146723539e-07,
+    "rms_height_error_m": 1.017121656841563e-07,
+    "max_normal_error_deg": 5.445443010434949e-05,
+    "source_top_triangles": 2592,
+    "source_cells_covered_exactly_once": true,
+    "native_height_samples": 1453,
+    "tiles": [
+      {
+        "id": "central",
+        "label": "/World/Terrain/Collision/central",
+        "rows": [
+          16,
+          21
+        ],
+        "cols": [
+          16,
+          20
+        ],
+        "grid_shape": [
+          6,
+          5
+        ],
+        "raw_height_range_m": [
+          -0.8037109375,
+          0.0145263671875
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          0.8182373046875
+        ],
+        "shape_translation_world_m": [
+          0.0,
+          0.87890625,
+          -0.8037109375
+        ],
+        "query_count": 191,
+        "max_height_error_m": 2.336014820469856e-08,
+        "max_normal_error_deg": 1.4787793334710982e-06
+      },
+      {
+        "id": "left",
+        "label": "/World/Terrain/Collision/left",
+        "rows": [
+          0,
+          36
+        ],
+        "cols": [
+          0,
+          16
+        ],
+        "grid_shape": [
+          37,
+          17
+        ],
+        "raw_height_range_m": [
+          -17.575775146484375,
+          0.32598876953125
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          17.901763916015625
+        ],
+        "shape_translation_world_m": [
+          -17.578125,
+          0.0,
+          -17.575775146484375
+        ],
+        "query_count": 5592,
+        "max_height_error_m": 9.447411146723539e-07,
+        "max_normal_error_deg": 5.445443010434949e-05
+      },
+      {
+        "id": "right",
+        "label": "/World/Terrain/Collision/right",
+        "rows": [
+          0,
+          36
+        ],
+        "cols": [
+          20,
+          36
+        ],
+        "grid_shape": [
+          37,
+          17
+        ],
+        "raw_height_range_m": [
+          -7.07904052734375,
+          -0.405792236328125
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          6.673248291015625
+        ],
+        "shape_translation_world_m": [
+          17.578125,
+          0.0,
+          -7.07904052734375
+        ],
+        "query_count": 5635,
+        "max_height_error_m": 2.384185791015625e-07,
+        "max_normal_error_deg": 2.045496267426006e-05
+      },
+      {
+        "id": "bottom",
+        "label": "/World/Terrain/Collision/bottom",
+        "rows": [
+          0,
+          16
+        ],
+        "cols": [
+          16,
+          20
+        ],
+        "grid_shape": [
+          17,
+          5
+        ],
+        "raw_height_range_m": [
+          -4.14971923828125,
+          -0.23309326171875
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          3.9166259765625
+        ],
+        "shape_translation_world_m": [
+          0.0,
+          -17.578125,
+          -4.14971923828125
+        ],
+        "query_count": 632,
+        "max_height_error_m": 0.0,
+        "max_normal_error_deg": 1.7075472925031877e-06
+      },
+      {
+        "id": "top",
+        "label": "/World/Terrain/Collision/top",
+        "rows": [
+          21,
+          36
+        ],
+        "cols": [
+          16,
+          20
+        ],
+        "grid_shape": [
+          16,
+          5
+        ],
+        "raw_height_range_m": [
+          -1.956695556640625,
+          0.32598876953125
+        ],
+        "local_height_min_max_m": [
+          0.0,
+          2.282684326171875
+        ],
+        "shape_translation_world_m": [
+          0.0,
+          18.45703125,
+          -1.956695556640625
+        ],
+        "query_count": 542,
+        "max_height_error_m": 1.108661358550922e-07,
+        "max_normal_error_deg": 8.664856156940838e-06
+      }
+    ],
+    "method": "Source triangle centroids plus 10,000 random XY; per-tile float32 normalized heightfield reconstruction",
+    "limits": "Surface equivalence only; below-surface volumes and seam manifolds differ; native GPU safety and repeatability require new runs"
+  },
+  "tool_versions": {
+    "usd": "0.26.8",
+    "numpy": "2.5.5",
+    "Pillow": "12.3.0",
+    "scipy": "1.18.1"
+  },
+  "conversion_function": "snake_vio.simulation.terrain_assets.convert_regular_marslab_crop",
+  "parameters": {
+    "asset_id": "marslab_route_crater_entry",
+    "center_source_xy": [
+      822.65625,
+      -3.515625
+    ],
+    "origin_source_xy": [
+      822.65625,
+      -3.515625
+    ],
+    "half_cells": 18,
+    "route_length_m": 1.7,
+    "collision_partition": {
+      "schema_version": "source_aligned_heightfield_partition_v1",
+      "index_convention": "inclusive_vertex_indices",
+      "geometry": "collision.npz",
+      "central_tile_id": "central",
+      "tiles": [
+        {
+          "id": "central",
+          "rows": [
+            16,
+            21
+          ],
+          "cols": [
+            16,
+            20
+          ],
+          "label": "/World/Terrain/Collision/central"
+        },
+        {
+          "id": "left",
+          "rows": [
+            0,
+            36
+          ],
+          "cols": [
+            0,
+            16
+          ],
+          "label": "/World/Terrain/Collision/left"
+        },
+        {
+          "id": "right",
+          "rows": [
+            0,
+            36
+          ],
+          "cols": [
+            20,
+            36
+          ],
+          "label": "/World/Terrain/Collision/right"
+        },
+        {
+          "id": "bottom",
+          "rows": [
+            0,
+            16
+          ],
+          "cols": [
+            16,
+            20
+          ],
+          "label": "/World/Terrain/Collision/bottom"
+        },
+        {
+          "id": "top",
+          "rows": [
+            21,
+            36
+          ],
+          "cols": [
+            16,
+            20
+          ],
+          "label": "/World/Terrain/Collision/top"
+        }
+      ],
+      "coverage": {
+        "cell_interiors": "exactly_once",
+        "shared_boundary_vertices": "allowed",
+        "source_cells": 1296,
+        "source_top_triangles": 2592
+      },
+      "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+      "shape_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "seam_guard": {
+        "central_tile_id": "central",
+        "minimum_robot_collision_aabb_clearance_m": 0.25,
+        "violation": "fail"
+      },
+      "surface_equivalence_budget": {
+        "max_height_m": 1e-06,
+        "max_normal_deg": 0.001,
+        "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+      }
+    },
+    "route_definition": {
+      "schema": "marslab_source_route_v1",
+      "kind": "crater_entry",
+      "reference_heading_rad": 3.141592653589793,
+      "waypoints_xy_m": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -1.8,
+          0.0
+        ]
+      ],
+      "complexity_policy": "descriptive_only_user_scope_20261203",
+      "landform": {
+        "entry_direction_downhill_verified": true,
+        "rim_xyz_source_m": [
+          822.65625,
+          -3.515625,
+          356.92974853515625
+        ],
+        "rim_xy_m": [
+          0.0,
+          0.0
+        ],
+        "source_crater": {
+          "basin_minimum_xyz_in_central_800m_window": [
+            -15.8203125,
+            26.3671875,
+            0.025713173672556877
+          ],
+          "east_rim_to_central_basin_depth_m": 356.9040353614837,
+          "west_rim_xyz_on_same_source_y": [
+            -892.96875,
+            -3.515625,
+            336.28582763671875
+          ],
+          "east_west_rim_separation_on_this_profile_m": 1715.625,
+          "profile_y_source_m": -3.515625,
+          "profile_extent_source_x_m": [
+            -900.0,
+            900.0
+          ]
+        },
+        "interpretation": "Head starts on the measured eastern rim and moves west onto the inner slope. A short recording demonstrates entry only, not reaching the 356m-deep basin."
+      },
+      "requested_native_duration_s": 60,
+      "planned_head_envelope_world_xy_m": [
+        [
+          -1.8,
+          -0.3
+        ],
+        [
+          0.3,
+          0.3
+        ]
+      ]
+    },
+    "route_predeclaration_sha256": "21712344e7ccce0bf20416acef0ac315ef56426c44308cb984d3016ef0090163",
+    "include_source_rocks": true
+  },
+  "license_status": "Whole-package license not supplied; local research only",
+  "collision_unpartitioned_reference_audit": {
+    "query_count": 12592,
+    "query_seed": 42,
+    "max_height_error_m": 9.488969183735207e-07,
+    "rms_height_error_m": 1.8852150734780574e-07,
+    "max_normal_error_deg": 6.944492183484568e-05,
+    "method": "Triangle centroids plus 10,000 random XY; float32 normalized heightfield reconstruction"
+  },
+  "collision_partition": {
+    "schema_version": "source_aligned_heightfield_partition_v1",
+    "index_convention": "inclusive_vertex_indices",
+    "geometry": "collision.npz",
+    "central_tile_id": "central",
+    "tiles": [
+      {
+        "id": "central",
+        "rows": [
+          16,
+          21
+        ],
+        "cols": [
+          16,
+          20
+        ],
+        "label": "/World/Terrain/Collision/central"
+      },
+      {
+        "id": "left",
+        "rows": [
+          0,
+          36
+        ],
+        "cols": [
+          0,
+          16
+        ],
+        "label": "/World/Terrain/Collision/left"
+      },
+      {
+        "id": "right",
+        "rows": [
+          0,
+          36
+        ],
+        "cols": [
+          20,
+          36
+        ],
+        "label": "/World/Terrain/Collision/right"
+      },
+      {
+        "id": "bottom",
+        "rows": [
+          0,
+          16
+        ],
+        "cols": [
+          16,
+          20
+        ],
+        "label": "/World/Terrain/Collision/bottom"
+      },
+      {
+        "id": "top",
+        "rows": [
+          21,
+          36
+        ],
+        "cols": [
+          16,
+          20
+        ],
+        "label": "/World/Terrain/Collision/top"
+      }
+    ],
+    "coverage": {
+      "cell_interiors": "exactly_once",
+      "shared_boundary_vertices": "allowed",
+      "source_cells": 1296,
+      "source_top_triangles": 2592
+    },
+    "height_encoding": "per_tile_min_zero_plus_static_shape_world_z_min",
+    "shape_scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "seam_guard": {
+      "central_tile_id": "central",
+      "minimum_robot_collision_aabb_clearance_m": 0.25,
+      "violation": "fail"
+    },
+    "surface_equivalence_budget": {
+      "max_height_m": 1e-06,
+      "max_normal_deg": 0.001,
+      "normals": "source_triangle_interiors; multiple source normals legitimate at original edges"
+    }
+  },
+  "route_predeclaration_sha256": "21712344e7ccce0bf20416acef0ac315ef56426c44308cb984d3016ef0090163",
+  "route_geometry_policy": "Explicit metre/world XY path; source is only translated, robot yaw follows the first path segment; complexity is descriptive under the user-revised single-run scope",
+  "retained_source_instances": [
+    {
+      "id": "rock_2928",
+      "source": {
+        "sha256": "522b44b8e53dfc5c734b5caa42e01771084358684a9d8a1fc285892017087774",
+        "source_prim": "/World/RockLib/RockPrototypes/rock_004",
+        "instancer": "/World/Rocks/Instancer",
+        "instance_id": 2928,
+        "prototype_index": 1,
+        "prototype_geometry": "prototype_1.npz",
+        "prototype_geometry_sha256": "029c437f947871e0c1e97130b69302148d51915948c81934dd8b67c3c224ed78",
+        "source_transform": [
+          [
+            0.0882620447384852,
+            0.8148043481556897,
+            -0.24681136273727589,
+            0.0
+          ],
+          [
+            0.5523947194814127,
+            0.13368945414487143,
+            0.639985515659589,
+            0.0
+          ],
+          [
+            0.6478287184423834,
+            -0.22542240481283216,
+            -0.5122026407915996,
+            0.0
+          ],
+          [
+            835.7083740234375,
+            -34.12765121459961,
+            350.80181884765625,
+            1.0
+          ]
+        ],
+        "authored_approximation": "convexHull",
+        "transform_semantics": "world_m = ([prototype.vertices_m,1] @ source_transform)[:3] - manifest.coordinates.source_origin_m"
+      },
+      "world_bounds_m": [
+        [
+          12.541755692168977,
+          -31.04625486431288,
+          -6.5199209972113294
+        ],
+        [
+          13.420238877634574,
+          -30.022296329138882,
+          -5.6616249778583665
+        ]
+      ],
+      "retention": "Complete original instance, including triangles beyond the terrain crop edge",
+      "audit": {
+        "source_vertices": 369,
+        "source_triangles": 444,
+        "hull_vertices": 154,
+        "hull_triangles": 304,
+        "closed_oriented_convex_surface": true,
+        "all_source_points_inside_hull_max_halfspace_violation_m": 7.771561172376096e-16,
+        "all_hull_vertices_are_source_points": true,
+        "vertex_limit_or_simplification_applied": false,
+        "max_float32_world_vertex_error_m": 1.0453125224975381e-06,
+        "max_source_hull_support_error_bound_m": 1.0453125224975381e-06,
+        "support_bound_method": "Every hull vertex comes from the full source point cloud, all source points are inside; corresponding-vertex world rounding norm bounds support error for every unit direction",
+        "source_visual_hull_sample_count": 2145,
+        "source_visual_hull_sampled_depth_max_m": 0.05061906982089198,
+        "source_visual_hull_sampled_depth_rms_m": 0.00915944861270394,
+        "concavity_scope": "Original authored convexHull fills source visual concavities; sampled depths are not a complete Hausdorff bound and are separate from numerical source-hull equivalence",
+        "max_float32_visual_vertex_error_m": 1.0453125206133432e-06,
+        "all_source_visual_triangles_and_uv_preserved": true
+      }
+    },
+    {
+      "id": "rock_11512",
+      "source": {
+        "sha256": "522b44b8e53dfc5c734b5caa42e01771084358684a9d8a1fc285892017087774",
+        "source_prim": "/World/RockLib/RockPrototypes/rock_008",
+        "instancer": "/World/Rocks/Instancer",
+        "instance_id": 11512,
+        "prototype_index": 0,
+        "prototype_geometry": "prototype_0.npz",
+        "prototype_geometry_sha256": "88f40db2d2ef215d64da8ee81e6063adea721b49bd12f6a1b844cb67e8d93398",
+        "source_transform": [
+          [
+            0.49050874645439535,
+            0.7392144671113101,
+            -0.481856967694398,
+            0.0
+          ],
+          [
+            0.41988364646783793,
+            0.2895669059251702,
+            0.8712049456612192,
+            0.0
+          ],
+          [
+            0.776093995036149,
+            -0.6235882499927641,
+            -0.16672686114489466,
+            0.0
+          ],
+          [
+            824.9387817382812,
+            19.455278396606445,
+            355.19610595703125,
+            1.0
+          ]
+        ],
+        "authored_approximation": "convexHull",
+        "transform_semantics": "world_m = ([prototype.vertices_m,1] @ source_transform)[:3] - manifest.coordinates.source_origin_m"
+      },
+      "world_bounds_m": [
+        [
+          1.7973989299198365,
+          22.593748699560802,
+          -2.183598829487039
+        ],
+        [
+          2.600900684487101,
+          23.485385777189354,
+          -1.196605869664495
+        ]
+      ],
+      "retention": "Complete original instance, including triangles beyond the terrain crop edge",
+      "audit": {
+        "source_vertices": 168,
+        "source_triangles": 194,
+        "hull_vertices": 86,
+        "hull_triangles": 168,
+        "closed_oriented_convex_surface": true,
+        "all_source_points_inside_hull_max_halfspace_violation_m": 1.6653345369377348e-16,
+        "all_hull_vertices_are_source_points": true,
+        "vertex_limit_or_simplification_applied": false,
+        "max_float32_world_vertex_error_m": 9.551500384653368e-07,
+        "max_source_hull_support_error_bound_m": 9.551500384653368e-07,
+        "support_bound_method": "Every hull vertex comes from the full source point cloud, all source points are inside; corresponding-vertex world rounding norm bounds support error for every unit direction",
+        "source_visual_hull_sample_count": 944,
+        "source_visual_hull_sampled_depth_max_m": 0.07790054179654124,
+        "source_visual_hull_sampled_depth_rms_m": 0.008605533201580733,
+        "concavity_scope": "Original authored convexHull fills source visual concavities; sampled depths are not a complete Hausdorff bound and are separate from numerical source-hull equivalence",
+        "max_float32_visual_vertex_error_m": 9.551500418582107e-07,
+        "all_source_visual_triangles_and_uv_preserved": true
+      }
+    }
+  ],
+  "source_rock_collision_policy": "Each original authored convexHull is represented independently from its full source prototype; no hull vertex limit, world scale change, hidden floor, or terrain convexification"
+}

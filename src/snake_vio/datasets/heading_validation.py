@@ -119,6 +119,7 @@ def validate_ground_controls(path, meta, config, model, schedule):
 
         from snake_vio.motion.gait import gait_from_config
         from snake_vio.motion.heading_control import GT_SOURCE, HeadingPI, heading_config, heading_reference
+        from snake_vio.motion.terrain_route import TerrainRoute, TRACE_SCHEMA, terrain_route_config
         from snake_vio.motion.kinematics import audit_uniform_yaw
         from snake_vio.motion.targets import envelope_state
 
@@ -166,6 +167,20 @@ def validate_ground_controls(path, meta, config, model, schedule):
                      (target_values, position_readback, velocity_readback, command_values)),
                  'Heading recorded command/readback is nonfinite')
         controller = HeadingPI(cfg)
+        route_cfg = terrain_route_config(motion)
+        route = TerrainRoute(route_cfg) if route_cfg else None
+        route_log = None
+        if route:
+            route_log = json.loads((path/'control/route_observations.json').read_text())
+            _require(route_log.get('schema') == TRACE_SCHEMA and route_log.get('parameters') == route_cfg
+                     and route_log.get('source') == GT_SOURCE
+                     and route_log.get('measurement_is_imu_or_vio') is False
+                     and route_log.get('visual_obstacle_perception') is False
+                     and route_log.get('complete') is True
+                     and route_log.get('completed_physics_steps') == schedule.steps
+                     and route_log.get('expected_physics_steps') == schedule.steps
+                     and len(route_log['samples']) == len(observations),
+                     'Terrain route metadata or observation coverage differs from the declared causal policy')
         envelope = motion['envelope']
         origin = meta['simulation_origin_physics_step']
         observed, sampled = 0, 0
@@ -177,7 +192,15 @@ def validate_ground_controls(path, meta, config, model, schedule):
                 axis = Rotation.from_quat(pose[3:]).apply([1., 0., 0.])
                 _require(np.linalg.norm(axis[:2]) >= .2, 'Heading observed forward axis is too vertical')
                 heading = float(np.arctan2(axis[1], axis[0]))
-                reference, active, stage_id = heading_reference(motion, time_s, locks)
+                if route:
+                    expected_route = route.observe(pose.tolist(), (step-1)*dt)
+                    expected_route.update(source_physics_step=origin+step-1, command_time_s=time_s)
+                    _require(_same_record(route_log['samples'][observed], expected_route),
+                             f'Terrain route state differs from causal GT replay at physics step {origin+step-1}')
+                    reference, active = expected_route['reference_heading_rad'], expected_route['active']
+                    stage_id = 'terrain_route:'+expected_route['phase']
+                else:
+                    reference, active, stage_id = heading_reference(motion, time_s, locks)
                 expected = controller.observe(heading, (step-1)*dt, reference=reference, active=active)
                 sample = observations[observed]
                 _require(_same_record(sample, dict(expected, physics_step=origin+step-1,
@@ -213,6 +236,10 @@ def validate_ground_controls(path, meta, config, model, schedule):
                          'Heading sampled correction/rate differs from full-rate replay')
                 sampled += 1
         _require(_same_record(logged['output'], controller.snapshot()), 'Heading final controller state differs from replay')
+        if route:
+            _require(_same_record(route_log['output'], route.snapshot()),
+                     'Terrain route final state differs from causal GT replay')
+            stats['terrain_route'] = route.snapshot()
         stats.update(measurement_source=GT_SOURCE, measurement_is_imu_or_vio=False,
                      observation_count=observed, physics_steps_replayed=schedule.steps,
                      actuator_readback_count=sampled, causal_stage_locks=len(locks),

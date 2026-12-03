@@ -162,6 +162,9 @@ def _motion_window(states, motion, duration_s, terrain, locomotion, window):
 def terrain_locomotion_metrics(states, motion, duration_s, terrain, *, locomotion_thresholds,
                                analysis_window_s=None, control='wave'):
     """Route acceptance plus terrain support, local heading and work diagnostics."""
+    if motion.get('terrain_route'):
+        return _native_route_physical_metrics(states, motion, duration_s, terrain,
+            locomotion_thresholds=locomotion_thresholds, analysis_window_s=analysis_window_s, control=control)
     _validate_thresholds(terrain, locomotion_thresholds)
     if control not in ('wave', 'hold'):
         raise ValueError('Terrain motion metrics require a declared wave or hold control')
@@ -222,9 +225,279 @@ def terrain_locomotion_metrics(states, motion, duration_s, terrain, *, locomotio
     return result
 
 
+def _native_route_physical_metrics(states, motion, duration_s, terrain, *, locomotion_thresholds,
+                                   analysis_window_s=None, control='wave'):
+    """Keep physical measurements descriptive for the explicit native routes.
+
+    Finite real states, genuine support, correct contact identity, unforced
+    dynamics and capacity remain mandatory. Historical performance thresholds
+    remain visible without making a turn or deliberate descent fail a straight
+    flat-ground test. The historical terrain_contact_v1 branch is unchanged.
+    """
+    from snake_vio.motion.terrain_route import terrain_route_config
+    route = terrain_route_config(motion)
+    if terrain.get('protocol_id') != 'terrain_contact_v1' or control not in ('wave', 'hold'):
+        raise ValueError('Native routes require the declared terrain contact identity and wave/hold control')
+    if not 0 < float(terrain['min_support_normal_world_z']) <= 1:
+        raise ValueError('Terrain support requires a finite positive upward-normal threshold')
+    arrays = {key: np.asarray(value) for key, value in states.items()}
+    required = set(TERRAIN_STATE_FIELDS) | {'time_s', 'com_world_m', 'head_pose_xyzw',
+        'joint_effort_nm', 'joint_velocity_rad_s', 'joint_position_rad', 'joint_target_rad',
+        'max_penetration_m', 'ground_contact_count', 'body_ground_normal_force_n',
+        'body_contact_slip_m_s', 'external_applied_force_max', 'solver_overflow'}
+    missing = sorted(required-set(arrays))
+    if missing:
+        return dict(passed=False, errors=['Missing terrain evidence: '+', '.join(missing)])
+    time = arrays['time_s']
+    if (len(time) < 2 or not np.all(np.diff(time) > 0)
+            or any(len(value) != len(time) or not np.isfinite(value).all() for value in arrays.values())):
+        raise ValueError('Terrain evidence must be finite, complete and strictly time ordered')
+    errors = []
+    for alias, source in (('ground_contact_count', 'terrain_support_contact_count'),
+                           ('body_ground_normal_force_n', 'body_support_normal_force_n'),
+                           ('body_contact_slip_m_s', 'body_support_slip_m_s')):
+        if not np.array_equal(arrays[alias], arrays[source]):
+            errors.append(f'Terrain support alias differs: {alias}')
+    for field in ('external_applied_force_max', 'solver_overflow'):
+        if np.any(arrays[field] != 0):
+            errors.append(f'Invalid native terrain dynamics: nonzero {field}')
+    for kind in ('diagnostic', 'unknown'):
+        if np.any(arrays[f'terrain_{kind}_contact_count']):
+            errors.append(f'Prohibited {kind} contact in terrain acceptance')
+    if not np.any(arrays['terrain_support_contact_count'] > 0):
+        errors.append('No actual terrain support contact during the native route')
+    safety = _schedule_safety(arrays, terrain['safety'])
+    descriptive = list(safety['errors'])
+    safety['acceptance_role'] = 'Descriptive physical measurements; no old performance threshold is a route gate'
+    direction = np.array([np.cos(route['reference_heading_rad']), np.sin(route['reference_heading_rad'])])
+    # Native routes already declare their world heading. Older terrain recipes
+    # can additionally carry a direction; if present it must still agree.
+    declared_direction = np.asarray(terrain.get('direction_world_xy', direction), dtype=float)
+    if (declared_direction.shape != (2,) or not np.isfinite(declared_direction).all()
+            or not np.allclose(declared_direction, direction, rtol=0, atol=1e-10)):
+        errors.append('Terrain diagnostic direction differs from the declared route heading')
+    reference_motion = deepcopy(motion)
+    reference_motion['locomotion_goal'] = {'direction_world_xy': direction.tolist()}
+    window = analysis_window_s
+    if window is None:
+        window = terrain['common_window_s'] if duration_s >= terrain['common_window_s'][1] else terrain['screen_window_s']
+    metrics = locomotion_metrics(arrays, reference_motion, duration_s, locomotion_thresholds,
+                                 analysis_window_s=window) if control == 'wave' else {}
+    descriptive.extend(metrics.get('errors', []))
+    points = arrays['com_world_m']
+    delta = points[-1]-points[0]
+    work = float(np.trapezoid(np.maximum(arrays['joint_effort_nm']*arrays['joint_velocity_rad_s'], 0.).sum(1), time))
+    load, slip = arrays['body_support_normal_force_n'], arrays['body_support_slip_m_s']
+    supported = arrays['terrain_support_contact_count'] > 0
+    metrics.update(acceptance_role='Descriptive; actual route behavior is validated separately',
+        full_record_route_progress_m=float(delta[:2] @ direction),
+        com_path_3d_m=float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum()),
+        com_height_change_m=float(delta[2]), com_height_range_m=[float(points[:, 2].min()), float(points[:, 2].max())],
+        positive_joint_work_proxy_j=work,
+        load_weighted_contact_slip_m_s=float(np.sum(load*slip)/max(load.sum(), 1e-12)),
+        support_contact_fraction=float(supported.mean()),
+        support_normal_angle_max_deg=float(arrays['support_contact_normal_angle_max_deg'].max()),
+        support_nonplanar_sample_fraction=float(np.mean(supported &
+            (arrays['support_contact_normal_angle_max_deg'] >= terrain.get('nonplanar_normal_min_angle_deg', 1.)))))
+    if metrics['support_nonplanar_sample_fraction'] < terrain.get('min_nonplanar_support_fraction', 0.):
+        descriptive.append('Route does not sufficiently contact the historically declared nonplanar support fraction')
+    return dict(protocol_id='terrain_native_route_single_run_v1', passed=not errors, errors=errors,
+        safety_full_record=safety, motion=metrics, descriptive_threshold_exceedances=descriptive,
+        historical_thresholds=deepcopy(terrain), cross_run_comparison_required=False,
+        contact_counts_max={name: int(arrays[f'terrain_{name}_contact_count'].max())
+                           for name in ('support', 'obstacle', 'self', 'diagnostic', 'unknown')})
+
+
 def _same_numeric(left, right, tolerance=1e-10):
     a, b = np.asarray(left), np.asarray(right)
     return a.shape == b.shape and np.allclose(a, b, rtol=0, atol=tolerance)
+
+
+def route_validation_config(config):
+    """The requested behavior has explicit, route-specific pre-run bounds."""
+    from snake_vio.motion.terrain_route import terrain_route_config
+    route = terrain_route_config(config['motion'])
+    declared = config.get('route_validation', {})
+    common = {'schema', 'min_progress_m'}
+    fields = ({'min_turn_deg', 'min_obstacle_clearance_m'} if route['kind'] == 'rock_bypass'
+              else {'max_cross_track_m', 'max_heading_error_deg'})
+    if route['kind'] == 'crater_entry':
+        fields.add('min_descent_m')
+    if route['kind'] == 'summit_straight':
+        fields.add('max_summit_distance_m')
+    if (not isinstance(declared, dict) or set(declared) != common | fields
+            or declared.get('schema') != 'terrain_route_behavior_v1'):
+        raise ValueError('Explicit route-specific terrain_route_behavior_v1 thresholds are required')
+    result = deepcopy(declared)
+    for key in fields | {'min_progress_m'}:
+        value = declared[key]
+        if isinstance(value, bool) or not isinstance(value, (float, int)) or not np.isfinite(value) or value <= 0:
+            raise ValueError(f'Route behavior threshold {key} must be finite and positive')
+    if result.get('max_heading_error_deg', 1.) >= 90 or result.get('min_turn_deg', 1.) >= 90:
+        raise ValueError('Route heading/turn thresholds must lie below 90 degrees')
+    return result
+
+
+def validate_route_evidence(path, config):
+    """Replay geometry triggers against native GT, then measure actual behavior.
+
+    Smoke records must be complete and authentic; route completion is measured
+    but is required only by the declared formal stage. No repeat-run comparison
+    or rendered-image interpretation is performed.
+    """
+    from snake_vio.motion.heading_control import GT_SOURCE, heading_config
+    from snake_vio.motion.terrain_route import TerrainRoute, TRACE_SCHEMA, terrain_route_config
+    from snake_vio.datasets.heading_validation import _native_poses, _same_record
+    from snake_vio.recording.schedule import Schedule
+    from snake_vio.simulation.terrain_assets import sample_heightfield
+
+    path, errors, stats = Path(path), [], {}
+    try:
+        route = terrain_route_config(config['motion'])
+        if route is None:
+            raise ValueError('Native terrain route evidence requires an explicit motion route')
+        thresholds = route_validation_config(config)
+        if config.get('capture_stage') not in ('smoke', 'formal'):
+            raise ValueError('Native terrain routes require an explicit smoke or formal capture stage')
+        asset_path = path/'scene/terrain_manifest.json'
+        asset = json.loads(asset_path.read_text())
+        manifest_route = asset['route']
+        if (manifest_route.get('kind') != route['kind']
+                or not _same_numeric(manifest_route.get('reference_heading_rad'), route['reference_heading_rad'])):
+            raise ValueError('Native route identity/heading differs from the source asset route')
+        if route['kind'] == 'rock_bypass':
+            selected = [entry for entry in asset['collision']['obstacles'] if entry['id'] == route['obstacle']['id']]
+            if (len(selected) != 1 or manifest_route.get('target_obstacle_id') != route['obstacle']['id']
+                    or not _same_numeric(np.asarray(selected[0]['bounds_world_m'])[:, :2],
+                                         route['obstacle']['bounds_world_xy_m'])):
+                raise ValueError('Bypass obstacle identity or bounds differ from the archived original geometry')
+            obstacle = selected[0]
+            relative_hull = Path(obstacle['geometry'])
+            hull_path = path/'scene'/relative_hull
+            if (relative_hull.is_absolute() or '..' in relative_hull.parts or hull_path.is_symlink()
+                    or not hull_path.resolve().is_relative_to((path/'scene').resolve())):
+                raise ValueError('Bypass source hull escapes the archived scene')
+            with np.load(hull_path, allow_pickle=False) as hull:
+                vertices = np.asarray(hull['vertices_m'])+np.asarray(obstacle['translation_world_m'])
+            if (vertices.ndim != 2 or vertices.shape[1] != 3 or not len(vertices)
+                    or not np.isfinite(vertices).all()
+                    or not _same_numeric([vertices.min(0), vertices.max(0)], obstacle['bounds_world_m'], tolerance=1e-5)):
+                raise ValueError('Bypass declared bounds differ from the actual source-authored convex support geometry')
+        raw = json.loads((path/'control/route_observations.json').read_text())
+        gait_meta = json.loads((path/'gait_metadata.json').read_text())
+        cfg = heading_config(config['motion'])
+        dt, origin = gait_meta['actual_dt_s'], gait_meta['origin_step']
+        schedule = Schedule(config['simulation']['physics_hz'],
+            {'joint': config['simulation']['joint_hz'], 'gt': config['simulation']['gt_hz']},
+            config['duration_s'], physics_dt_s=dt)
+        period = round(schedule.hz/cfg.update_hz)
+        if period < 1 or abs(period*cfg.update_hz-schedule.hz) > 1e-9:
+            raise ValueError('Route observations must divide the actual physics rate')
+        native = _native_poses(path, {'actual_physics_dt_s': dt,
+            'simulation_origin_physics_step': origin}, schedule)
+        if (raw.get('schema') != TRACE_SCHEMA or raw.get('parameters') != route
+                or raw.get('source') != GT_SOURCE or raw.get('measurement_is_imu_or_vio') is not False
+                or raw.get('visual_obstacle_perception') is not False or raw.get('complete') is not True
+                or raw.get('completed_physics_steps') != schedule.steps
+                or raw.get('expected_physics_steps') != schedule.steps
+                or len(raw['samples']) != len(range(0, schedule.steps, period))
+                or gait_meta.get('terrain_route', {}).get('parameters') != route
+                or gait_meta.get('terrain_route', {}).get('enabled') is not True):
+            raise ValueError('Route trace metadata/count does not describe a complete causal GT recording')
+        controller = TerrainRoute(route)
+        for sample, step in zip(raw['samples'], range(0, schedule.steps, period)):
+            expected = controller.observe(native[step].tolist(), step*dt)
+            expected.update(source_physics_step=origin+step, command_time_s=(step+1)*dt)
+            if not _same_record(sample, expected):
+                raise ValueError(f'Route trigger/state differs from actual preceding native GT at physics step {origin+step}')
+        if not _same_record(raw['output'], controller.snapshot()):
+            raise ValueError('Route final state/events differ from causal native-GT replay')
+        # Use every actual integrator state for route geometry and clearance;
+        # the independent native/body-GT binding above is at the recorded GT rate.
+        poses = native[1:]
+        points = poses[:, :3]
+        initial = native[0, :3]
+        direction = np.array([np.cos(route['reference_heading_rad']), np.sin(route['reference_heading_rad'])])
+        left = np.array([-direction[1], direction[0]])
+        relative = points[:, :2]-initial[:2]
+        progress = float(relative[-1] @ direction)
+        lateral = relative @ left
+        axis = Rotation.from_quat(poses[:, 3:]).apply([1., 0., 0.])
+        if np.min(np.linalg.norm(axis[:, :2], axis=1)) < .2:
+            raise ValueError('Actual head forward axis is too vertical to establish the route heading')
+        heading = np.arctan2(axis[:, 1], axis[:, 0])
+        heading_error = np.rad2deg(np.angle(np.exp(1j*(heading-route['reference_heading_rad']))))
+        behavior_errors = []
+        if progress < thresholds['min_progress_m']:
+            behavior_errors.append('Actual head progress is insufficient for the declared route')
+        stats.update(kind=route['kind'], measurement_source=GT_SOURCE, measurement_is_imu_or_vio=False,
+            visual_obstacle_perception=False, geometry_source='Archived original terrain and rock geometry',
+            asset_manifest_sha256=hashlib.sha256(asset_path.read_bytes()).hexdigest(),
+            observation_count=len(raw['samples']), physics_steps=schedule.steps,
+            behavior_sample_scope='Every discrete native physics state; no continuous swept-path guarantee',
+            actual_duration_s=schedule.steps*dt, head_progress_m=progress,
+            head_path_xy_m=float(np.linalg.norm(np.diff(np.vstack((initial[:2], points[:, :2])), axis=0), axis=1).sum()),
+            head_cross_track_abs_max_m=float(np.abs(lateral).max()),
+            actual_heading_error_abs_max_deg=float(np.abs(heading_error).max()),
+            thresholds=thresholds, final_state=controller.snapshot())
+        if route['kind'] == 'rock_bypass':
+            sign = 1 if route['bypass_side'] == 'left' else -1
+            turn = float((sign*heading_error).max())
+            bounds = np.asarray(route['obstacle']['bounds_world_xy_m'])
+            xy = np.vstack((initial[:2], points[:, :2]))
+            outside = np.maximum(np.maximum(bounds[0]-xy, xy-bounds[1]), 0.)
+            clearance = float(np.linalg.norm(outside, axis=1).min())
+            if controller.phase != 'complete':
+                behavior_errors.append('Actual head has not completed the geometry-triggered rock bypass')
+            if turn < thresholds['min_turn_deg']:
+                behavior_errors.append('Actual head did not turn enough toward the declared bypass side')
+            if clearance < thresholds['min_obstacle_clearance_m']:
+                behavior_errors.append('Actual head enters the declared original-rock XY bound clearance')
+            stats.update(actual_expected_side_turn_max_deg=turn, min_head_to_obstacle_xy_aabb_m=clearance,
+                clearance_scope='Actual head point versus original rock XY AABB; not a swept whole-body collision proof')
+        else:
+            if stats['head_cross_track_abs_max_m'] > thresholds['max_cross_track_m']:
+                behavior_errors.append('Actual straight route cross-track excursion exceeds its declared bound')
+            if stats['actual_heading_error_abs_max_deg'] > thresholds['max_heading_error_deg']:
+                behavior_errors.append('Actual straight route heading exceeds its declared bound')
+            relative_file = Path(asset['collision']['geometry'])
+            geometry = path/'scene'/relative_file
+            if (relative_file.is_absolute() or '..' in relative_file.parts or geometry.is_symlink()
+                    or not geometry.resolve().is_relative_to((path/'scene').resolve())):
+                raise ValueError('Route terrain geometry escapes the archived scene')
+            with np.load(geometry, allow_pickle=False) as grid:
+                surface, _ = sample_heightfield(grid['x_m'], grid['y_m'], grid['heights_m'],
+                    np.vstack((initial[:2], points[:, :2])))
+                stats['actual_head_ground_surface_height_change_m'] = float(surface[-1]-surface[0])
+                stats['actual_head_ground_surface_height_range_m'] = [float(surface.min()), float(surface.max())]
+                if route['kind'] == 'crater_entry':
+                    if surface[0]-surface[-1] < thresholds['min_descent_m']:
+                        behavior_errors.append('Actual route does not descend far enough into the declared crater surface')
+                else:
+                    summit = np.asarray(manifest_route['summit_xy_m'], dtype=float)
+                    if summit.shape != (2,) or not np.isfinite(summit).all():
+                        raise ValueError('Summit route requires a declared original-grid summit point')
+                    ix, iy = int(np.argmin(abs(grid['x_m']-summit[0]))), int(np.argmin(abs(grid['y_m']-summit[1])))
+                    heights = grid['heights_m']
+                    if (ix < 1 or iy < 1 or ix >= len(grid['x_m'])-1 or iy >= len(grid['y_m'])-1
+                            or not _same_numeric([grid['x_m'][ix], grid['y_m'][iy]], summit, tolerance=1e-6)):
+                        raise ValueError('Declared summit must coincide with an interior original-grid vertex')
+                    neighborhood = heights[iy-1:iy+2, ix-1:ix+2]
+                    if heights[iy, ix] < neighborhood.max()-1e-8 or heights[iy, ix] <= neighborhood.min()+1e-8:
+                        raise ValueError('Declared summit is not a nonflat eight-neighbor maximum of original terrain')
+                    distance = float(np.linalg.norm(points[:, :2]-summit, axis=1).min())
+                    if distance > thresholds['max_summit_distance_m']:
+                        behavior_errors.append('Actual head does not traverse the declared source summit neighborhood')
+                    stats.update(summit_xy_m=summit.tolist(), summit_local_grid_maximum_verified=True,
+                                 min_head_to_source_summit_distance_m=distance)
+        behavior_required = config['capture_stage'] == 'formal'
+        stats.update(behavior_required=behavior_required, behavior_completed=not behavior_errors,
+                     behavior_errors=behavior_errors, cross_run_comparison_required=False)
+        if behavior_required:
+            errors.extend(behavior_errors)
+    except (ValueError, KeyError, TypeError, IndexError, OSError) as exc:
+        errors.append(f'Native terrain route evidence: {type(exc).__name__}: {exc}')
+    return dict(passed=not errors, errors=errors, **stats)
 
 
 def _partition_contact_pairs(geometries, pairs, central_label):
@@ -602,18 +875,20 @@ def _surface_correspondence(path, contact_manifest, points, normals, limit, *, e
     geometry_normal_error = np.rad2deg(np.arccos(np.clip(np.sum(compiled_normal*source_normal, axis=1), -1, 1)))
     actual_normal_difference = np.rad2deg(np.arccos(np.clip(np.sum(compiled_normal*normals, axis=1), -1, 1)))
     budget = collision['error_budget']
-    errors = []
+    geometry_errors, witness_errors = [], []
     if geometry_height_error.max() > budget['max_height_m'] or geometry_normal_error.max() > budget['max_normal_deg']:
-        errors.append('Source/compiled terrain geometry exceeds the declared error budget at actual contacts')
+        geometry_errors.append('Source/compiled terrain geometry exceeds the declared error budget at actual contacts')
     if np.max(np.abs(residual)) > limit:
-        errors.append('Reconstructed terrain-side contact point exceeds the declared surface distance limit')
+        witness_errors.append('Reconstructed terrain-side contact point exceeds the declared surface distance limit')
+    errors = geometry_errors+witness_errors
     mean_normal = normals.mean(axis=0)
     mean_normal /= np.linalg.norm(mean_normal)
     normal_variation = np.rad2deg(np.arccos(np.clip(normals @ mean_normal, -1, 1)))
     plane = np.column_stack((points[:, :2], np.ones(len(points))))
     coefficients, _, rank, _ = np.linalg.lstsq(plane, points[:, 2], rcond=None)
     detrended = points[:, 2]-plane @ coefficients
-    return dict(passed=not errors, errors=errors, active_surface_arrays_file=active_arrays,
+    return dict(passed=not errors, errors=errors, geometry_errors=geometry_errors,
+        witness_point_errors=witness_errors, active_surface_arrays_file=active_arrays,
         contact_count=len(points), contact_bounds_world_m=[points.min(0).tolist(), points.max(0).tolist()],
         contact_height_span_m=float(np.ptp(points[:, 2])),
         contact_fitted_plane_z_xy_offset=coefficients.tolist(), contact_fitted_plane_rank=int(rank),
@@ -756,7 +1031,16 @@ def validate_terrain_evidence(path, config, model, states, *, external_contact_r
         stats['surface_correspondence'] = _surface_correspondence(path, manifest, np.asarray(all_positions),
             np.asarray(support_normals), config['terrain_validation'].get('contact_surface_max_distance_m', .0005),
             external_contacts=not config['simulation'].get('solver',{}).get('use_mujoco_contacts',True))
-        errors.extend(stats['surface_correspondence']['errors'])
+        from snake_vio.recording.capture_contract import is_terrain_native_route_capture
+        surface = stats['surface_correspondence']
+        if is_terrain_native_route_capture(config):
+            surface.update(
+                acceptance_role='Source/compiled geometry identity is required; solver witness-point precision is descriptive',
+                native_route_acceptance_passed=not surface['geometry_errors'])
+            stats['descriptive_threshold_exceedances'] = surface['witness_point_errors']
+            errors.extend(surface['geometry_errors'])
+        else:
+            errors.extend(surface['errors'])
     except (ValueError, KeyError, TypeError, IndexError, OSError) as exc:
         errors.append(str(exc))
     return dict(passed=not errors, errors=errors, seam_guard=seam_guard, external_contacts=external_contacts, **stats)

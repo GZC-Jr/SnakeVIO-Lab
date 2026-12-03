@@ -1,0 +1,7 @@
+name: marslab_route_summit_straight
+visual_condition: marslab_terrain
+terrain:
+  asset_manifest: assets/scenes/marslab_route_summit_straight/manifest.json
+  asset_manifest_sha256: ce4cd9b59a55ce3e5e4d0688441f998db0c726011a4fa4800c2d4e5de9924b43
+  projection:
+    max_depth_error_m: 0.001

@@ -10,6 +10,18 @@ from snake_vio.simulation.usd_gait_adapter import (
 )
 
 
+def robot_initial_pose(robot):
+    """Return the declared one-time world pose in this SDK's XYZW convention."""
+    position = np.asarray(robot['world_translation_m'], dtype=float)
+    quaternion = np.asarray(robot.get('world_quaternion_xyzw', [0., 0., 0., 1.]), dtype=float)
+    if position.shape != (3,) or not np.isfinite(position).all():
+        raise ValueError('Robot initial world translation must contain three finite values')
+    if (quaternion.shape != (4,) or not np.isfinite(quaternion).all()
+            or not np.isclose(np.linalg.norm(quaternion), 1., atol=1e-7, rtol=0.)):
+        raise ValueError('Robot initial world quaternion must be a unit XYZW quaternion')
+    return {'pos': tuple(position), 'rot': tuple(quaternion)}
+
+
 def room_boxes(room):
     """Resolve native/replay room geometry and diffuse colors from one config.
 
@@ -210,8 +222,17 @@ def build_scene(config, output):
     cfg.snake = ArticulationCfg(
         prim_path='{ENV_REGEX_NS}/Snake',
         spawn=sim_utils.UsdFileCfg(usd_path=str(derived), fix_root_link=False if free_root else None if carrier else True),
-        init_state=ArticulationCfg.InitialStateCfg(pos=tuple(robot['world_translation_m'])),
+        init_state=ArticulationCfg.InitialStateCfg(**robot_initial_pose(robot)),
         actuators=actuators)
+    if 'world_quaternion_xyzw' in robot:
+        pose = robot_initial_pose(robot)
+        write_json(output/'scene_initial_pose.json', {
+            'schema': 'robot_world_initial_pose_v1',
+            'translation_world_m': list(pose['pos']),
+            'quaternion_world_xyzw': list(pose['rot']),
+            'source': 'ArticulationCfg.InitialStateCfg; declared before initialization and warmup',
+            'scope': 'Requested initialization only; actual initial native body poses and subsequent GT are recorded separately',
+            'runtime_root_drive': False})
 
     def box(path, pos, size, color, collision=False):
         return AssetBaseCfg(prim_path=path, spawn=sim_utils.CuboidCfg(

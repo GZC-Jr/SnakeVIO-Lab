@@ -131,6 +131,133 @@ def main_crater_five_tile_partition():
     return partition
 
 
+def source_aligned_five_tile_partition(x_m, y_m, central_bounds_world_xy_m):
+    """Cover a source grid exactly once around an explicitly planned support area.
+
+    The centre rectangle is expanded outwards to existing source grid lines.
+    Callers must include the entire robot's planned sweep and its seam margin;
+    this helper does not predict a controller's actual trajectory.
+    """
+    x, y = np.asarray(x_m, float), np.asarray(y_m, float)
+    _grid_arrays(x, y, np.zeros((len(y), len(x))))
+    bounds = np.asarray(central_bounds_world_xy_m, float)
+    if (bounds.shape != (2, 2) or not np.isfinite(bounds).all()
+            or np.any(bounds[0] >= bounds[1])):
+        raise ValueError('Expected finite ordered central support bounds')
+    c0, c1 = int(np.searchsorted(x, bounds[0, 0], side='right')-1), int(np.searchsorted(x, bounds[1, 0]))
+    r0, r1 = int(np.searchsorted(y, bounds[0, 1], side='right')-1), int(np.searchsorted(y, bounds[1, 1]))
+    nr, nc = len(y)-1, len(x)-1
+    if not (0 < c0 < c1 < nc and 0 < r0 < r1 < nr):
+        raise ValueError('Central support bounds leave no complete surrounding source tiles')
+    p = jezero_five_tile_partition()
+    tiles = [('central', [r0, r1], [c0, c1]), ('left', [0, nr], [0, c0]),
+             ('right', [0, nr], [c1, nc]), ('bottom', [0, r0], [c0, c1]),
+             ('top', [r1, nr], [c0, c1])]
+    p['tiles'] = [{'id': name, 'rows': rows, 'cols': cols,
+                   'label': '/World/Terrain/Collision/'+name} for name, rows, cols in tiles]
+    p['coverage'].update(source_cells=nr*nc, source_top_triangles=2*nr*nc)
+    return p
+
+
+def describe_source_route(x_m, y_m, heights_m, source_origin_m, definition):
+    """Measure an explicit route without changing terrain or inferring success.
+
+    This opt-in schema describes the new single-run route task. Its relief
+    statistics are descriptive, while source geometry and finite coordinates
+    remain mandatory. The legacy converter path retains its original gate.
+    """
+    x, y, heights = _grid_arrays(x_m, y_m, heights_m)
+    spec = json.loads(json.dumps(definition, allow_nan=False))
+    if (not isinstance(spec, dict) or spec.get('schema') != 'marslab_source_route_v1'
+            or spec.get('kind') not in ('summit_straight', 'crater_entry', 'rock_bypass')
+            or spec.get('complexity_policy') != 'descriptive_only_user_scope_20261203'):
+        raise ValueError('Explicit source route requires its supported schema and descriptive scope')
+    waypoints = np.asarray(spec.get('waypoints_xy_m'), dtype=float)
+    if (waypoints.ndim != 2 or waypoints.shape[1] != 2 or len(waypoints) < 2
+            or not np.isfinite(waypoints).all()):
+        raise ValueError('Route waypoints must be finite XY coordinates')
+    delta = np.diff(waypoints, axis=0)
+    lengths = np.linalg.norm(delta, axis=1)
+    if np.any(lengths <= 1e-9):
+        raise ValueError('Route contains a zero-length segment')
+    yaw = float(spec.get('reference_heading_rad', np.arctan2(delta[0, 1], delta[0, 0])))
+    direction = np.array([np.cos(yaw), np.sin(yaw)])
+    if not np.isfinite(yaw) or not np.allclose(direction, delta[0]/lengths[0], atol=1e-8, rtol=0):
+        raise ValueError('Route initial heading differs from its first segment')
+    pieces, distances = [], []
+    offset = 0.
+    for i, length in enumerate(lengths):
+        t = np.linspace(0., 1., max(2, int(np.ceil(length/.01))+1))
+        if i:
+            t = t[1:]
+        pieces.append(waypoints[i]+t[:, None]*delta[i])
+        distances.append(offset+t*length)
+        offset += length
+    route_xy, distance = np.concatenate(pieces), np.concatenate(distances)
+    route_z, normals = sample_heightfield(x, y, heights, route_xy)
+    residual = route_z-np.polyval(np.polyfit(distance, route_z, 1), distance)
+    local_footprint = np.array([[a, b] for a in np.linspace(-.4, .12, 53)
+                               for b in np.linspace(-.06, .06, 13)])
+    rotation = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])
+    footprint = waypoints[0]+local_footprint@rotation
+    footprint_z, _ = sample_heightfield(x, y, heights, footprint)
+    start_z = float(route_z[0])
+    slope = np.rad2deg(np.arctan(np.diff(route_z)/np.diff(distance)))
+    surface_slope = np.rad2deg(np.arccos(np.clip(normals[:, 2], -1, 1)))
+    route = {
+        **spec, 'reference_direction_world': [*direction.tolist(), 0.],
+        'start_xy_m': waypoints[0].tolist(), 'end_xy_m': waypoints[-1].tolist(),
+        'head_spawn_xy_m': waypoints[0].tolist(), 'head_spawn_yaw_rad': yaw,
+        'head_spawn_quaternion_xyzw': [0., 0., float(np.sin(yaw/2)), float(np.cos(yaw/2))],
+        'nominal_speed_m_s': .014, 'planned_path_length_m': float(distance[-1]),
+        'source_surface_at_spawn_m': (np.array([*waypoints[0], start_z])+np.asarray(source_origin_m)).tolist(),
+        'footprint_xy_m': [[-.4, -.06], [.12, .06]], 'footprint_frame': 'head_aligned_metres',
+        'footprint_bounds_world_xy_m': [footprint.min(0).tolist(), footprint.max(0).tolist()],
+        'footprint_surface_max_m': float(footprint_z.max()),
+        'suggested_base_spawn_z_m': float(footprint_z.max()+.048+.004),
+        'placement_clearance_m': .004, 'robot_base_height_reference_m': .048,
+        'route_height_range_m': float(np.ptp(route_z)),
+        'route_end_minus_start_height_m': float(route_z[-1]-route_z[0]),
+        'route_slope_deg_min_max': [float(slope.min()), float(slope.max())],
+        'source_triangle_slope_deg_min_max': [float(surface_slope.min()), float(surface_slope.max())],
+        'route_detrended_rms_m': float(np.sqrt(np.mean(residual**2))),
+        'route_detrended_peak_to_valley_m': float(np.ptp(residual)),
+        'minimum_complexity': {'required': False, 'policy': spec['complexity_policy'],
+                               'source_non_coplanar': bool(np.ptp(residual) > 1e-12)},
+        'samples_xyz_m': np.column_stack((route_xy, route_z)).tolist(),
+        'sample_distance_m': distance.tolist(),
+        'route_to_boundary_min_m': float(min(np.min(route_xy[:, 0]-x[0]),
+            np.min(x[-1]-route_xy[:, 0]), np.min(route_xy[:, 1]-y[0]), np.min(y[-1]-route_xy[:, 1]))),
+        'evidence_scope': 'Source geometry on a planned path; actual robot traversal requires native recorded poses',
+    }
+    landform = route.setdefault('landform', {})
+    if not isinstance(landform, dict):
+        raise ValueError('Route landform evidence must be an object')
+    if spec['kind'] == 'summit_straight':
+        peak = np.asarray(landform.get('summit_xy_m'), float)
+        if peak.shape != (2,) or not np.isfinite(peak).all():
+            raise ValueError('Summit route requires a source-grid peak coordinate')
+        col, row = int(np.argmin(abs(x-peak[0]))), int(np.argmin(abs(y-peak[1])))
+        if (not 0 < col < len(x)-1 or not 0 < row < len(y)-1
+                or not np.allclose([x[col], y[row]], peak, atol=1e-8, rtol=0)):
+            raise ValueError('Summit coordinate must identify an interior source vertex')
+        neighbors = np.array([heights[row+dr, col+dc] for dr in [-1, 0, 1]
+                              for dc in [-1, 0, 1] if dr or dc])
+        if not np.all(heights[row, col] > neighbors):
+            raise ValueError('Claimed summit is not a strict source-grid local maximum')
+        landform.update(local_maximum_8_neighbors_verified=True,
+                        summit_world_z_m=float(heights[row, col]),
+                        minimum_neighbor_drop_m=float(heights[row, col]-neighbors.max()))
+        route['summit_xy_m'] = peak.tolist()
+    elif spec['kind'] == 'crater_entry':
+        if route_z[-1] >= route_z[0] or np.any(np.diff(route_z) > 1e-10):
+            raise ValueError('Crater entry route is not descending on its source surface')
+        landform['entry_direction_downhill_verified'] = True
+    elif not isinstance(spec.get('target_obstacle_id'), str) or not spec['target_obstacle_id']:
+        raise ValueError('Rock bypass requires a declared source obstacle identity')
+    return route
+
+
 def source_convex_hull(vertices, triangles, source_transform, source_origin, *, error_budget_m=1e-5):
     """Represent an authored source convexHull without limiting hull vertices.
 
@@ -532,6 +659,7 @@ def convert_regular_marslab_crop(source_usdz, scratch, output, *, asset_id,
                                  half_cells=24, route_length_m=1.7,
                                  collision_partition=None, collision_parent_manifest_sha256=None,
                                  include_source_rocks=False,
+                                 route_definition=None, route_predeclaration_sha256=None,
                                  license_status='Whole-package license not supplied; local research only'):
     """Convert an audited MarsLab grid into visual USD/NPZ and exact heightfield.
 
@@ -542,12 +670,19 @@ def convert_regular_marslab_crop(source_usdz, scratch, output, *, asset_id,
     """
     from pxr import Usd, UsdGeom, UsdShade
     import importlib.metadata
+    def valid_digest(value):
+        return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
+    if route_definition is not None:
+        if not valid_digest(route_predeclaration_sha256):
+            raise ValueError('Explicit source route requires its immutable predeclaration SHA-256')
+        route_definition = json.loads(json.dumps(route_definition, allow_nan=False))
+    elif route_predeclaration_sha256 is not None:
+        raise ValueError('Route predeclaration requires an explicit route definition')
     if type(include_source_rocks) is not bool or (include_source_rocks and collision_partition is None):
         raise ValueError('Source rock conversion requires an explicit source-preserving partition')
     if collision_partition is not None:
-        if (not isinstance(collision_parent_manifest_sha256, str)
-                or len(collision_parent_manifest_sha256) != 64
-                or any(c not in '0123456789abcdef' for c in collision_parent_manifest_sha256)):
+        if (not valid_digest(collision_parent_manifest_sha256)
+                and not (collision_parent_manifest_sha256 is None and route_definition is not None)):
             raise ValueError('Partition derivation requires the immutable parent manifest SHA-256')
         collision_partition = json.loads(json.dumps(collision_partition))
     elif collision_parent_manifest_sha256 is not None:
@@ -672,28 +807,31 @@ def convert_regular_marslab_crop(source_usdz, scratch, output, *, asset_id,
         raise ValueError('Heightfield conversion exceeds the predeclared error budget')
     plane = np.column_stack((vertices[:, :2], np.ones(len(vertices))))
     residual = vertices[:, 2]-plane@np.linalg.lstsq(plane, vertices[:, 2], rcond=None)[0]
-    route_xy = np.column_stack((np.linspace(0, route_length_m, 171), np.zeros(171)))
-    route_z, route_normals = sample_heightfield(x, y, heights, route_xy)
-    route_fit = np.polyfit(route_xy[:, 0], route_z, 1)
-    route_residual = route_z-np.polyval(route_fit, route_xy[:, 0])
-    footprint = np.array([[a, b] for a in np.linspace(-.4, .12, 53) for b in np.linspace(-.06, .06, 13)])
-    footprint_z, _ = sample_heightfield(x, y, heights, footprint)
-    route = {'reference_direction_world': [1., 0., 0.], 'start_xy_m': [0., 0.],
-             'end_xy_m': [route_length_m, 0.], 'nominal_speed_m_s': .014,
-             'head_spawn_xy_m': [0., 0.], 'head_spawn_yaw_rad': 0.,
-             'source_surface_at_spawn_m': origin.tolist(),
-             'footprint_xy_m': [[-.4, -.06], [.12, .06]],
-             'footprint_surface_max_m': float(footprint_z.max()),
-             'suggested_base_spawn_z_m': float(footprint_z.max()+.048+.004),
-             'placement_clearance_m': .004, 'robot_base_height_reference_m': .048,
-             'route_height_range_m': float(np.ptp(route_z)),
-             'route_slope_deg_min_max': np.rad2deg(np.arctan(np.diff(route_z)/np.diff(route_xy[:, 0])))[[np.argmin(np.diff(route_z)), np.argmax(np.diff(route_z))]].tolist(),
-             'route_detrended_rms_m': float(np.sqrt(np.mean(route_residual**2))),
-             'route_detrended_peak_to_valley_m': float(np.ptp(route_residual)),
-             'minimum_complexity': {'source_non_coplanar': True, 'route_detrended_peak_to_valley_min_m': .0005},
-             'samples_xyz_m': np.column_stack((route_xy, route_z)).tolist()}
-    if route['route_detrended_peak_to_valley_m'] < .0005:
-        raise ValueError('Route does not cross the predeclared non-planar relief')
+    if route_definition is None:
+        route_xy = np.column_stack((np.linspace(0, route_length_m, 171), np.zeros(171)))
+        route_z, route_normals = sample_heightfield(x, y, heights, route_xy)
+        route_fit = np.polyfit(route_xy[:, 0], route_z, 1)
+        route_residual = route_z-np.polyval(route_fit, route_xy[:, 0])
+        footprint = np.array([[a, b] for a in np.linspace(-.4, .12, 53) for b in np.linspace(-.06, .06, 13)])
+        footprint_z, _ = sample_heightfield(x, y, heights, footprint)
+        route = {'reference_direction_world': [1., 0., 0.], 'start_xy_m': [0., 0.],
+                 'end_xy_m': [route_length_m, 0.], 'nominal_speed_m_s': .014,
+                 'head_spawn_xy_m': [0., 0.], 'head_spawn_yaw_rad': 0.,
+                 'source_surface_at_spawn_m': origin.tolist(),
+                 'footprint_xy_m': [[-.4, -.06], [.12, .06]],
+                 'footprint_surface_max_m': float(footprint_z.max()),
+                 'suggested_base_spawn_z_m': float(footprint_z.max()+.048+.004),
+                 'placement_clearance_m': .004, 'robot_base_height_reference_m': .048,
+                 'route_height_range_m': float(np.ptp(route_z)),
+                 'route_slope_deg_min_max': np.rad2deg(np.arctan(np.diff(route_z)/np.diff(route_xy[:, 0])))[[np.argmin(np.diff(route_z)), np.argmax(np.diff(route_z))]].tolist(),
+                 'route_detrended_rms_m': float(np.sqrt(np.mean(route_residual**2))),
+                 'route_detrended_peak_to_valley_m': float(np.ptp(route_residual)),
+                 'minimum_complexity': {'source_non_coplanar': True, 'route_detrended_peak_to_valley_min_m': .0005},
+                 'samples_xyz_m': np.column_stack((route_xy, route_z)).tolist()}
+        if route['route_detrended_peak_to_valley_m'] < .0005:
+            raise ValueError('Route does not cross the predeclared non-planar relief')
+    else:
+        route = describe_source_route(x, y, heights, origin, route_definition)
     provenance = {
         'schema': 'marslab_crop_conversion_v1', 'source_sha256': source_sha256,
         'source_commit': 'a406ca245bfbdf0faaff262a3c63d76110237e3d',
@@ -724,12 +862,19 @@ def convert_regular_marslab_crop(source_usdz, scratch, output, *, asset_id,
         provenance['collision_unpartitioned_reference_audit'] = provenance['collision_audit']
         provenance['collision_audit'] = partition_audit
         provenance['collision_partition'] = collision_partition
-        provenance['collision_parent_manifest_sha256'] = collision_parent_manifest_sha256
+        if collision_parent_manifest_sha256 is not None:
+            provenance['collision_parent_manifest_sha256'] = collision_parent_manifest_sha256
         provenance['collision_policy'] = ('Retain all source visual triangles and the complete collision grid; '
             'five source-index slices use independent min-zero heightfields with the original world heights; '
             'no smoothing, scale change or hidden support plane')
         provenance['parameters']['collision_partition'] = collision_partition
-        provenance['parameters']['collision_parent_manifest_sha256'] = collision_parent_manifest_sha256
+        if collision_parent_manifest_sha256 is not None:
+            provenance['parameters']['collision_parent_manifest_sha256'] = collision_parent_manifest_sha256
+    if route_definition is not None:
+        provenance['route_predeclaration_sha256'] = route_predeclaration_sha256
+        provenance['route_geometry_policy'] = 'Explicit metre/world XY path; source is only translated, robot yaw follows the first path segment; complexity is descriptive under the user-revised single-run scope'
+        provenance['parameters']['route_definition'] = route_definition
+        provenance['parameters']['route_predeclaration_sha256'] = route_predeclaration_sha256
     (output/'provenance.json').write_text(json.dumps(provenance, indent=2)+'\n')
     manifest = {
         'schema': 'marslab_terrain_asset_v2' if collision_partition is not None else 'marslab_terrain_asset_v1',
@@ -763,6 +908,8 @@ def convert_regular_marslab_crop(source_usdz, scratch, output, *, asset_id,
     if collision_partition is not None:
         manifest['collision'].update(representation='source_aligned_partitioned_heightfield',
             required_capabilities=['source_aligned_heightfield_partition_v1'], partition=collision_partition)
+    if route_definition is not None:
+        manifest['region']['route_to_boundary_min_m'] = route['route_to_boundary_min_m']
     roles = {'terrain.usda': 'native_scene', 'visual.npz': 'visual_geometry',
              'collision.npz': 'collision_geometry', 'albedo.png': 'texture',
              'provenance.json': 'source_provenance'}
@@ -780,8 +927,17 @@ def convert_regular_marslab_crop(source_usdz, scratch, output, *, asset_id,
         provenance['omitted_instances_outside_crop'] = omissions
         provenance['tool_versions']['scipy'] = importlib.metadata.version('scipy')
         provenance['source_rock_collision_policy'] = 'Each original authored convexHull is represented independently from its full source prototype; no hull vertex limit, world scale change, hidden floor, or terrain convexification'
+        if route_definition is not None:
+            bounds_by_id = {record['id']: record['world_bounds_m'] for record in rock_records}
+            for obstacle in obstacles:
+                obstacle['bounds_world_m'] = bounds_by_id[obstacle['id']]
         (output/'provenance.json').write_text(json.dumps(provenance, indent=2)+'\n')
         roles.update(rock_roles)
+    if route_definition is not None and route['kind'] == 'rock_bypass':
+        targets = [item for item in manifest['collision']['obstacles'] if item['id'] == route['target_obstacle_id']]
+        if len(targets) != 1:
+            raise ValueError('Route target obstacle is not a retained original source instance')
+        route['target_obstacle_bounds_world_m'] = targets[0]['bounds_world_m']
     manifest['dependencies'] = [{'path': name, 'role': role, 'bytes': (output/name).stat().st_size,
                                   'sha256': sha256(output/name)} for name, role in roles.items()]
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')

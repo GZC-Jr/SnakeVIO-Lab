@@ -7,7 +7,10 @@ import shutil
 import uuid
 from snake_vio.common.io import WORKSPACE, inside, rollout_path, load_yaml, write_json, write_yaml
 from snake_vio.datasets.validation import validate_sequence, validate_dataset
-from snake_vio.recording.capture_contract import contract_sha256, is_ground_capture, required_ground_repeats, is_terrain_capture
+from snake_vio.recording.capture_contract import (
+    contract_sha256, is_ground_capture, required_ground_repeats, is_terrain_capture,
+    is_terrain_native_route_capture,
+)
 import numpy as np
 
 
@@ -25,19 +28,23 @@ def export_dataset(source, repeat, dataset_id, task_root):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", dataset_id):
         raise ValueError("Dataset ID must contain only letters, digits, underscore and hyphen")
     source = rollout_path(source)
-    repeats = [rollout_path(path) for path in (repeat if isinstance(repeat, (list, tuple)) else [repeat])]
-    if not repeats or source in repeats or len(set(repeats)) != len(repeats):
-        raise ValueError("Independent repeated capture is required")
     formal_check = validate_sequence(source)
     if not formal_check["passed"] or formal_check.get("duration_s", 0) < 60:
         raise ValueError(f"Formal >=60s capture must validate: {formal_check['errors'][:5]}")
-    source_metadata = load_yaml(source/'metadata.yaml')
-    sequence_id = source_metadata['sequence_id']
     source_config = load_yaml(source/'capture_config.yaml')
     ground = is_ground_capture(source_config)
+    native_route = is_terrain_native_route_capture(source_config)
+    repeats = [rollout_path(path) for path in
+               ([] if repeat is None else repeat if isinstance(repeat, (list, tuple)) else [repeat])]
+    required_repeats = required_ground_repeats(source_config) if ground else 1
+    if len(repeats) != required_repeats or source in repeats or len(set(repeats)) != len(repeats):
+        raise ValueError(f'This capture contract requires exactly {required_repeats} independent repeated captures')
+    if native_route and (source_config.get('capture_stage') != 'formal'
+                         or source_config.get('duration_s') != source_config.get('route_capture_duration_s')):
+        raise ValueError('Native terrain export requires its complete declared formal stage')
+    source_metadata = load_yaml(source/'metadata.yaml')
+    sequence_id = source_metadata['sequence_id']
     profiled = ground and required_ground_repeats(source_config) == 2
-    if len(repeats) != (2 if profiled else 1):
-        raise ValueError('Profiled/terrain USD v2 requires two independent repeats; existing contracts require one')
     repeat_checks, repeat_metadata = [], []
     for repeated in repeats:
         check = validate_sequence(repeated)
@@ -61,7 +68,7 @@ def export_dataset(source, repeat, dataset_id, task_root):
         from snake_vio.datasets.ground_validation import compare_ground_restart_set
         comparison = compare_ground_restart_set(source, repeats, sequence_checks=[formal_check, *repeat_checks])
         if not comparison['passed']: raise ValueError(comparison['errors'])
-    elif ground:
+    elif ground and not native_route:
         from snake_vio.datasets.ground_validation import compare_ground_restarts
         comparison=compare_ground_restarts(source,repeats[0],sequence_checks=[formal_check,repeat_checks[0]])
         if not comparison['passed']:raise ValueError(comparison['errors'])
@@ -84,9 +91,10 @@ def export_dataset(source, repeat, dataset_id, task_root):
         write_json(staging / "failed_validation.json", staged_check)
         raise ValueError("Staged dataset failed independent validation")
     write_json(sequence / "validation.json", staged_check)
-    write_json(staging / "repeat_validation.json", {path.name: check for path, check in zip(repeats, repeat_checks)}
-               if profiled else repeat_checks[0])
-    if sequence_id in ('S02','S03') or ground:
+    if repeats:
+        write_json(staging / "repeat_validation.json", {path.name: check for path, check in zip(repeats, repeat_checks)}
+                   if profiled else repeat_checks[0])
+    if repeats and (sequence_id in ('S02','S03') or ground):
         # Preserve the independent restart's raw evidence and source; self-contained archives.
         provenance = []
         for repeated, metadata in zip(repeats, repeat_metadata):
@@ -104,13 +112,21 @@ def export_dataset(source, repeat, dataset_id, task_root):
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(block)
             hashes[str(file.relative_to(staging))] = digest.hexdigest()
-    write_yaml(staging / "dataset_manifest.yaml", {"schema_version": source_metadata.get("schema_version", 1), "dataset_id": dataset_id,
+    dataset_manifest = {"schema_version": source_metadata.get("schema_version", 1), "dataset_id": dataset_id,
                "frozen": True, "created_utc": datetime.now(timezone.utc).isoformat(),
-               "sequences": [sequence_id], "source_rollout_id": source.name, "repeat_rollout_id": repeats[0].name,
-               "repeat_rollout_ids": [path.name for path in repeats],
-               "repeat_sequences": {sequence_id: ['repeat/'+path.name for path in repeats] if profiled else 'repeat/'+repeats[0].name}
-                   if sequence_id in ('S02','S03') or ground else {},
-               "synthetic_calibration": True, "real_simulation": True, "sha256": hashes})
+               "sequences": [sequence_id], "source_rollout_id": source.name,
+               "synthetic_calibration": True, "real_simulation": True, "sha256": hashes}
+    if native_route:
+        dataset_manifest.update(acceptance_scope='single_run_native_stereo_imu_and_route',
+            independent_repeats_required=0, cross_run_comparison_required=False,
+            cross_run_difference_records_generated=False)
+    else:
+        dataset_manifest.update(repeat_rollout_id=repeats[0].name,
+            repeat_rollout_ids=[path.name for path in repeats],
+            repeat_sequences={sequence_id: ['repeat/'+path.name for path in repeats]
+                              if profiled else 'repeat/'+repeats[0].name}
+                             if sequence_id in ('S02','S03') or ground else {})
+    write_yaml(staging / 'dataset_manifest.yaml', dataset_manifest)
     if is_terrain_capture(source_config):
         manifest = load_yaml(staging/'dataset_manifest.yaml')
         manifest['scene_archives'] = {sequence_id: {
@@ -123,7 +139,7 @@ def export_dataset(source, repeat, dataset_id, task_root):
         staged_dataset_check=validate_dataset(staging, require_independent_read=False) if ground else validate_dataset(staging)
         if not staged_dataset_check['passed']:
             write_json(staging/'failed_validation.json',staged_dataset_check)
-            raise ValueError('Staged formal/repeat dataset failed full independent validation')
+            raise ValueError('Staged dataset failed full independent validation')
     if ground:
         # The final gate imports only the captured source in a fresh SDK-free process.
         import json
@@ -153,13 +169,13 @@ def export_dataset(source, repeat, dataset_id, task_root):
 
 
 def main(argv=None):
-    """Freeze a real formal/repeat pair; this is a data-producing public command."""
+    """Freeze complete real captures under their explicit contract."""
     import argparse
     import os
     parser=argparse.ArgumentParser()
     parser.add_argument('rollout',type=Path)
-    parser.add_argument('--repeat-rollout',type=Path,required=True,action='append',
-        help='Independent repeat; supply twice for profiled S04/S05/S06 or terrain contracts')
+    parser.add_argument('--repeat-rollout',type=Path,action='append',
+        help='Independent repeat: zero for native terrain routes, two for profiled/legacy terrain, one for other contracts')
     parser.add_argument('--dataset-id',required=True)
     default_task=os.environ.get('SNAKE_NEWTON_TASK_ROOT') or os.environ.get('SNAKE_TASK_ROOT')
     parser.add_argument('--task-root',type=Path,default=default_task,required=not default_task)

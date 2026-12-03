@@ -1,0 +1,7 @@
+extends: pitch_heading.yaml
+recipe_id: marslab_summit_gt_v1
+source_reference: Straight joint-driven travel across a declared original MarsLab summit; bounded head-pose GT heading control
+terrain_route:
+  schema: terrain_route_v1
+  kind: summit_straight
+  reference_heading_rad: 0.0

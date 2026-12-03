@@ -17,7 +17,9 @@ import warp as wp
 
 from snake_vio.common.geometry import pose_matrix
 from snake_vio.common.io import write_json, write_yaml
-from snake_vio.recording.capture_contract import GROUND_DIAGNOSTIC_EVIDENCE, is_ground_capture
+from snake_vio.recording.capture_contract import (
+    GROUND_DIAGNOSTIC_EVIDENCE, is_ground_capture, is_terrain_native_route_capture,
+)
 from snake_vio.sensors.projection_check import check_red_cube
 from snake_vio.simulation.newton_coordinates import free_root_mapping
 
@@ -197,6 +199,14 @@ class GroundCaptureEvidence:
             self.metadata['capture_profile'] = dict(config['capture_profile'])
             if config.get('task_motion_validation'):
                 self.metadata['task_motion_validation'] = config['task_motion_validation']
+        if is_terrain_native_route_capture(config):
+            self.metadata.update(
+                repeatability_claim='not_evaluated_single_run', independent_repeats_required=0,
+                cross_run_comparison_required=False, cross_run_difference_records_generated=False,
+                acceptance_scope='single_run_native_stereo_imu_and_route',
+                route_capture_duration_s=config['route_capture_duration_s'],
+                terrain_route=config['motion']['terrain_route'], route_validation=config['route_validation'],
+                physical_metrics_acceptance_role='descriptive_except_finite_state_and_native_contact_identity')
         if config['scene'].get('terrain'):
             self.metadata['terrain_validation'] = config['terrain_validation']
             self.metadata['terrain'] = {

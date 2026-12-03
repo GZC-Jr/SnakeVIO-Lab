@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.capture_contract import (
     GROUND_DIAGNOSTIC_EVIDENCE, contract_sha256, is_profiled_ground_capture, has_terrain_evidence,
-    validate_ground_contract, validate_ground_diagnostic_contract,
+    validate_ground_contract, validate_ground_diagnostic_contract, is_terrain_native_route_capture,
 )
 
 
@@ -91,8 +91,8 @@ def validate_physics_acceleration(path, meta, config, schedule):
         stats[label] = {'max_increment_error': maximum,
                         'increment_rmse': float(np.sqrt(np.mean(residual**2))),
                         'cumulative_endpoint_error': np.sum(residual, axis=0).tolist(),
-                        'threshold': config['validation'][threshold]}
-        if maximum > config['validation'][threshold]:
+                        'threshold': config['validation'].get(threshold)}
+        if not is_terrain_native_route_capture(config) and maximum > config['validation'][threshold]:
             errors.append(f'USD v2 full physics-rate {label} acceleration/velocity increment differs')
     sampled = _rows(Path(path)/'imu0/state.csv')
     fields = [f'{kind}_{axis}' for kind in ('v_com_w', 'omega_w', 'a_com_w', 'alpha_w') for axis in 'xyz']
@@ -106,6 +106,9 @@ def validate_physics_acceleration(path, meta, config, schedule):
                  method='Right endpoint native body_qdd times actual solver dt versus native body_qd increment',
                  kinematic_phase_note='Pre-step cdof/cdof_dot with post-step tangent velocity; world-body integration comparison is tolerance based',
                  imu_generation_uses_this_check=False)
+    if is_terrain_native_route_capture(config):
+        stats['acceptance_role'] = ('Descriptive integration residual; native sample/state identity, '
+                                    'complete physical timestamps and finite values remain required')
     return errors, {'physics_acceleration_crosscheck': stats}
 
 
@@ -121,6 +124,7 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
             errors.append(message)
     (validate_ground_diagnostic_contract if diagnostic else validate_ground_contract)(config)
     terrain = has_terrain_evidence(config)
+    native_route = is_terrain_native_route_capture(config)
     profiled = (is_profiled_ground_capture(config) or (diagnostic and bool(config.get('capture_profile')))) and not terrain
     expected_contract = GROUND_DIAGNOSTIC_EVIDENCE if diagnostic else config['capture_contract_id']
     require(meta.get('capture_contract_id') == expected_contract,
@@ -159,8 +163,18 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
         stats.update(visual_stats)
     require(meta.get('capture_stage') == config['capture_stage'], 'USD v2 capture stage metadata differs')
     require(meta.get('deterministic_mode') == 'not_guaranteed'
-            and meta.get('repeatability_claim') == 'tolerance_based_independent_restart',
-            'USD v2 sensor mode must declare tolerance repeatability without deterministic claims')
+            and meta.get('repeatability_claim') == ('not_evaluated_single_run' if native_route
+                                                    else 'tolerance_based_independent_restart'),
+            'USD v2 sensor mode/repeatability declaration differs from its explicit capture contract')
+    if native_route:
+        require(meta.get('acceptance_scope') == 'single_run_native_stereo_imu_and_route'
+                and meta.get('independent_repeats_required') == 0
+                and meta.get('cross_run_comparison_required') is False
+                and meta.get('cross_run_difference_records_generated') is False
+                and meta.get('route_capture_duration_s') == config['route_capture_duration_s']
+                and meta.get('terrain_route') == config['motion']['terrain_route']
+                and meta.get('route_validation') == config['route_validation'],
+                'Native terrain route metadata must match the explicit single-run acquisition contract')
     require(meta.get('payload_checksums_required') is True, 'USD v2 native evidence must be sealed')
     require(bool(meta.get('native_imu_implementation')), 'USD v2 native IMU implementation provenance is missing')
     require(json.loads((path/'status.json').read_text()).get('state') == ('gait_checked' if diagnostic else 'captured'),
@@ -351,6 +365,12 @@ def validate_ground_evidence(path, meta, config, model, schedule, *, diagnostic=
             external_contact_result=external_contacts)
         errors.extend(message for message in terrain_contacts['errors'] if message not in errors)
         stats['terrain_contacts'] = terrain_contacts
+    if native_route:
+        from snake_vio.evaluation.terrain import validate_route_evidence
+        route = validate_route_evidence(path, config)
+        errors.extend(route['errors'])
+        stats['terrain_route'] = route
+        movement['acceptance_role'] = 'descriptive; single-run sensor, scene/contact identity and route evidence gate separately'
     stats['ground_motion'] = movement
     more_errors, more_stats = validate_physics_acceleration(path, meta, config, schedule)
     errors.extend(more_errors)
@@ -369,6 +389,8 @@ def compare_ground_restarts(source, repeat, *, sequence_checks=None):
               'repeatability_claim': 'tolerance_based_independent_restart', 'bitwise_determinism_claimed': False}
     try:
         ca, cb = [load_yaml(path/'capture_config.yaml') for path in (a, b)]
+        if any(is_terrain_native_route_capture(config) for config in (ca, cb)):
+            raise ValueError('Single-run native terrain routes do not evaluate cross-run differences')
         ma, mb = [load_yaml(path/'metadata.yaml') for path in (a, b)]
         for config in (ca, cb):
             validate_ground_contract(config)

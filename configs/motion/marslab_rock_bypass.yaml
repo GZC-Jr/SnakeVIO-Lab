@@ -1,0 +1,40 @@
+extends: pitch_heading.yaml
+recipe_id: marslab_rock_bypass_fast_gt_v1
+source_reference: Causal source-rock proximity and actual head-pose GT trigger bounded
+  joint steering with the existing S04 Pitch amplitude/frequency; not visual perception or VIO
+gait:
+  amplitude_rad:
+    joint_4: 0.30
+    joint_9: 0.30
+    joint_14: 0.30
+    joint_19: 0.30
+    joint_24: 0.30
+    joint_29: 0.30
+    joint_34: 0.30
+  frequency_hz: 0.75
+heading_feedback:
+  reference_heading_rad: 1.5707963267948966
+  max_angle_rad: 0.1
+  max_rate_rad_s: 0.02
+locomotion_goal:
+  direction_world_xy:
+  - 0.0
+  - 1.0
+  direction_definition: Fixed world +Y approach, with a declared left-side bypass
+terrain_route:
+  schema: terrain_route_v1
+  kind: rock_bypass
+  reference_heading_rad: 1.5707963267948966
+  obstacle:
+    id: rock_1130
+    bounds_world_xy_m:
+    - - -0.18474534071847515
+      - 0.48566182290154813
+    - - 0.8291132062067561
+      - 1.2767546007633133
+  trigger_distance_m: 0.6
+  bypass_side: left
+  deflection_rad: 1.0471975511965976
+  side_clearance_m: 0.1
+  pass_margin_m: 0.05
+  min_trigger_time_s: 0.0

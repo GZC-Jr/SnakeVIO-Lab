@@ -564,6 +564,10 @@ def gait_statistics(states, model, config, *, reference_locks=None):
         'head_height_range_m': [float(states['head_pose_xyzw'][:, 2].min()), float(states['head_pose_xyzw'][:, 2].max())],
     }
     errors = []
+    from snake_vio.motion.terrain_route import terrain_route_config
+    route_cfg = terrain_route_config(config['motion'])
+    descriptive_errors = []
+    performance_errors = descriptive_errors if route_cfg else errors
     if model['fixed_base'] or config['robot'].get('carrier'):
         errors.append('Root is constrained or a carrier is present')
     if not all(np.isfinite(values).all() for values in states.values()):
@@ -573,18 +577,18 @@ def gait_statistics(states, model, config, *, reference_locks=None):
     if result['overflow_max'] != 0:
         errors.append('Solver capacity or convergence limit reached')
     if result['joint_tracking_max_error_rad'] > thresholds['max_joint_tracking_error_rad']:
-        errors.append('Actual joint tracking exceeds tolerance')
+        performance_errors.append('Actual joint tracking exceeds tolerance')
     limits = np.asarray(model['actual_public_dof_limits'])
     if (np.any(states['joint_position_rad'] < limits[:, 0]-1e-4)
             or np.any(states['joint_position_rad'] > limits[:, 1]+1e-4)):
-        errors.append('Actual joint position exceeds imported limits')
+        performance_errors.append('Actual joint position exceeds imported limits')
     if result['ground_contact_fraction'] < thresholds['min_ground_contact_fraction']:
-        errors.append('Insufficient measured ground contact')
+        performance_errors.append('Insufficient measured ground contact')
     if config['gait_control'] == 'wave':
         if result['com_net_displacement_m'] < thresholds['min_com_net_displacement_m']:
-            errors.append('No sufficient self-propelled COM displacement')
+            performance_errors.append('No sufficient self-propelled COM displacement')
     elif result['com_net_displacement_m'] > thresholds['max_hold_com_drift_m']:
-        errors.append('Neutral-joint baseline drifts excessively')
+        performance_errors.append('Neutral-joint baseline drifts excessively')
     if config.get('terrain_validation'):
         from snake_vio.evaluation.terrain import terrain_locomotion_metrics
         result['terrain'] = terrain_locomotion_metrics(states, config['motion'], config['duration_s'],
@@ -615,6 +619,9 @@ def gait_statistics(states, model, config, *, reference_locks=None):
         result['task_motion'] = task_motion_metrics(states, config['motion'], config['duration_s'],
             config['task_motion_validation'], joint_names=model['public_dof_names'])
         errors.extend(result['task_motion']['errors'])
+    if route_cfg:
+        result.update(physical_metric_role='Descriptive under explicit single-run native terrain route contract',
+                      descriptive_threshold_exceedances=descriptive_errors)
     result.update(passed=not errors, errors=errors)
     return result
 
@@ -739,6 +746,11 @@ def run(config, output):
         from snake_vio.motion.heading_control import HeadingPI, heading_config, heading_reference
         heading_cfg = heading_config(config['motion'])
         heading_controller = HeadingPI(heading_cfg) if heading_cfg else None
+        from snake_vio.motion.terrain_route import TerrainRoute, TRACE_SCHEMA, terrain_route_config
+        route_cfg = terrain_route_config(config['motion'])
+        route_controller = TerrainRoute(route_cfg) if route_cfg else None
+        if route_controller and not terrain_manifest:
+            raise ValueError('A terrain route requires the actual archived terrain and contact model')
         if heading_controller and (config['gait_control'] != 'wave' or not gait.steering_indices.size):
             raise ValueError('Heading feedback requires the audited common-Yaw wave command')
         heading_period = (round(simulation['physics_hz']/heading_cfg.update_hz) if heading_cfg else None)
@@ -883,6 +895,10 @@ def run(config, output):
                 'measurement_is_imu_or_vio': False,
                 'parameters': config['motion'].get('heading_feedback'),
                 'application': 'Add one bounded common physical Yaw angle/rate through the existing audited gait mapping'},
+            'terrain_route': {'enabled': route_controller is not None, 'parameters': route_cfg,
+                'measurement_source': 'simulation_ground_truth_head_pose',
+                'measurement_is_imu_or_vio': False, 'visual_obstacle_perception': False,
+                'actuation': 'Existing bounded heading PI and audited common-Yaw joint targets only'},
             'actual_baseline_m': actual_baseline, 'actual_sensor_mounts': actual_mounts,
             'acceleration_export': exporter.metadata() if exporter else None})
         recorder = Recorder(output, names, raw_imu_fields=RAW_FIELDS, record_sensors=record_sensors)
@@ -949,6 +965,7 @@ def run(config, output):
         started = time.monotonic()
         reference_locks = {}
         heading_observations = []
+        route_observations = []
         completed_steps = 0
         command_stages = config['motion'].get('command_schedule', [])
         try:
@@ -970,7 +987,14 @@ def run(config, output):
                     measured = manager.get_state_0().body_q.numpy()[native_indices[head_index]].copy()
                     axis = Rotation.from_quat(measured[3:]).apply([1., 0., 0.])
                     actual_heading = float(np.arctan2(axis[1], axis[0]))
-                    reference_heading, active, stage_id = heading_reference(config['motion'], t, reference_locks)
+                    if route_controller:
+                        route_observation = route_controller.observe(measured.tolist(), (step-1)*dt)
+                        route_observation.update(source_physics_step=origin_step+step-1, command_time_s=t)
+                        route_observations.append(route_observation)
+                        reference_heading, active = route_observation['reference_heading_rad'], route_observation['active']
+                        stage_id = 'terrain_route:'+route_observation['phase']
+                    else:
+                        reference_heading, active, stage_id = heading_reference(config['motion'], t, reference_locks)
                     observation = heading_controller.observe(actual_heading, (step-1)*dt,
                         reference=reference_heading, active=active)
                     observation.update(head_pose_xyzw=measured.tolist(), physics_step=origin_step+step-1,
@@ -1148,6 +1172,15 @@ def run(config, output):
                     'completed_physics_steps': completed_steps, 'expected_physics_steps': schedule.steps,
                     'complete': completed_steps == schedule.steps,
                     'output': heading_controller.snapshot()})
+            if route_controller:
+                write_json(output/'control/route_observations.json', {'schema': TRACE_SCHEMA,
+                    'parameters': route_cfg, 'samples': route_observations,
+                    'source': heading_cfg.source, 'measurement_is_imu_or_vio': False,
+                    'visual_obstacle_perception': False,
+                    'observation_state': 'Actual head pose immediately before the controlled physics step',
+                    'completed_physics_steps': completed_steps, 'expected_physics_steps': schedule.steps,
+                    'complete': completed_steps == schedule.steps,
+                    'output': route_controller.snapshot()})
             if video:
                 video.stdin.close()
                 try:

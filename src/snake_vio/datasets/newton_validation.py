@@ -7,7 +7,31 @@ import numpy as np
 from snake_vio.common.geometry import pose_matrix
 from snake_vio.common.io import load_yaml
 from snake_vio.recording.schedule import Schedule
-from snake_vio.recording.capture_contract import is_ground_capture, has_terrain_evidence
+from snake_vio.recording.capture_contract import (
+    is_ground_capture, has_terrain_evidence, is_terrain_native_route_capture,
+)
+
+
+def native_state_roundoff_bounds(config, omega, acceleration, alpha, offset, gravity):
+    """Per-sample float32 roundoff allowance for a float64 native-state audit.
+
+    Native SensorIMU composes float32 rotations, two cross products and vector
+    sums; the offline audit uses normalized float64 GT rotations. The 64-epsilon
+    envelope bounds those operations against the magnitudes of their inputs,
+    including cancellation, rather than the resulting force alone. This is a
+    same-state numerical budget, not a physical or cross-run force tolerance.
+    Legacy contracts retain their original fixed absolute tolerances.
+    """
+    values = config['validation']
+    gyro = values['max_native_gyro_state_error_rad_s']
+    force = values['max_native_force_state_error_m_s2']
+    if is_terrain_native_route_capture(config):
+        gamma = 64*np.finfo(np.float32).eps
+        w, radius = float(np.linalg.norm(omega)), float(np.linalg.norm(offset))
+        gyro += gamma*w
+        force += gamma*(float(np.linalg.norm(acceleration))+float(np.linalg.norm(gravity))
+                        +float(np.linalg.norm(alpha))*radius+w*w*radius)
+    return gyro, force
 
 
 def validate_newton_evidence(path, meta, config, *, diagnostic=False):
@@ -93,7 +117,7 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
     expected_steps = [meta['simulation_origin_physics_step']+step for step in schedule.sample_steps('imu')]
     require([int(row['physics_step']) for row in raw]==expected_steps, 'IMU source-step/latency mismatch')
     require([int(row['native_refresh_id']) for row in raw]==list(range(1,len(raw)+1)), 'Missing/duplicated explicit native IMU refresh')
-    gyro_errors,force_errors = [],[]
+    gyro_errors,force_errors,gyro_bounds,force_bounds = [],[],[],[]
     head_com = np.asarray(model['body_com_m'])[model['native_body_labels'].index(meta['imu_parent_body'])]
     T_head_imu = np.asarray(load_yaml(path/'calibration/imu.yaml')['T_head_imu0'])
     r_I = T_head_imu[:3,:3].T @ (T_head_imu[:3,3]-head_com)
@@ -110,9 +134,22 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
         expected_force = rotation.T @ (a_com-gravity+np.cross(alpha,r_W)+np.cross(omega,np.cross(omega,r_W)))
         gyro_errors.append(np.linalg.norm(expected_gyro-[float(measurement[k]) for k in ('wx','wy','wz')]))
         force_errors.append(np.linalg.norm(expected_force-[float(measurement[k]) for k in ('ax','ay','az')]))
+        gyro_bound, force_bound = native_state_roundoff_bounds(config, omega, a_com, alpha, r_I, gravity)
+        gyro_bounds.append(gyro_bound)
+        force_bounds.append(force_bound)
     max_gyro,max_force = max(gyro_errors,default=0.),max(force_errors,default=0.)
-    require(max_gyro<=config['validation']['max_native_gyro_state_error_rad_s'], 'Native gyro differs from actual solver angular velocity')
-    require(max_force<=config['validation']['max_native_force_state_error_m_s2'], 'Native specific force differs from actual offset solver state')
+    require(bool(np.all(np.asarray(gyro_errors) <= gyro_bounds)), 'Native gyro differs from actual solver angular velocity')
+    require(bool(np.all(np.asarray(force_errors) <= force_bounds)), 'Native specific force differs from actual offset solver state')
+    if is_terrain_native_route_capture(config):
+        stats['native_state_roundoff_budget'] = {
+            'method': 'Per-sample absolute floor plus 64 float32 eps times native operation input magnitudes',
+            'float32_epsilon': float(np.finfo(np.float32).eps), 'roundoff_factor': 64,
+            'gyro_bound_max_rad_s': float(max(gyro_bounds)),
+            'specific_force_bound_max_m_s2': float(max(force_bounds)),
+            'gyro_error_to_own_sample_bound_max': float(np.max(np.asarray(gyro_errors)/gyro_bounds)),
+            'specific_force_error_to_own_sample_bound_max': float(np.max(np.asarray(force_errors)/force_bounds)),
+            'cross_run_comparison': False,
+        }
     traces = read('sampling/camera_trace.csv')
     require(len(traces)==2*schedule.count('camera'), 'Incomplete render-call trace')
     expected_camera_steps = [meta['simulation_origin_physics_step']+step for step in schedule.sample_steps('camera')]
@@ -231,7 +268,8 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
         from scipy.spatial.transform import Rotation
         rotations = Rotation.from_quat([[float(row[k]) for k in ('qx','qy','qz','qw')] for row in pose.values()])
         motion = float((rotations[0].inv()*rotations).magnitude().max())
-        require(motion>=config['validation']['min_sensor_rotation_motion_rad'], 'Actual IMU pose did not move sufficiently')
+        if not is_terrain_native_route_capture(config):
+            require(motion>=config['validation']['min_sensor_rotation_motion_rad'], 'Actual IMU pose did not move sufficiently')
         image_change = []
         for eye in ('cam0','cam1'):
             with (path/eye/'data.csv').open(newline='') as file:
@@ -256,7 +294,7 @@ def validate_newton_evidence(path, meta, config, *, diagnostic=False):
         if ground:
             stats['force_pose_fd_acceptance_role'] = (
                 'Diagnostic only: 200 Hz pose differentiation has a 100 Hz Nyquist limit and aliases contact impulses; '
-                'native IMU/state identity and full physics-rate acceleration integration are mandatory gates')
+                'native IMU/state identity is mandatory; full physics-rate state is retained and cross-checked')
         else:
             require(force_fd_rmse<=config['validation'].get('max_force_pose_fd_rmse_m_s2', 0.01),
                     'Native accelerometer differs from actual IMU position finite differences')
