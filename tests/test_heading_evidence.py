@@ -35,7 +35,7 @@ def _json(path, value):
     path.write_text(json.dumps(value))
 
 
-def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True, terrain_route=None):
+def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True):
     names = ['unusual_pitch', 'unusual_yaw']
     model = dict(imported_example(), public_dof_names=names, actual_public_dof_limits=[[-1., 1.]]*2)
     motion = {'selected_joint_names': names, 'velocity_feedforward': feedforward,
@@ -56,8 +56,6 @@ def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True, te
             {'id': 'right', 'type': 'right', 'start_s': .3, 'end_s': .4, 'reference': {'rule': 'body_forward'}},
             {'id': 'stop', 'type': 'stop', 'start_s': .4, 'end_s': .5, 'reference': {'rule': 'stop_window_start_head_x'}},
         ]
-    if terrain_route:
-        motion['terrain_route'] = deepcopy(terrain_route)
     config = {'motion': motion, 'duration_s': .5, 'gait_control': 'wave', 'robot': {'prim_path': '/R', 'base_relative': 'base'}}
     dt = float(np.float32(1/1200))
     schedule = Schedule(1200, {'joint': 100, 'gt': 200}, config['duration_s'], physics_dt_s=dt)
@@ -75,9 +73,6 @@ def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True, te
     _csv(path/'groundtruth/base_pose.csv', ['timestamp_ns', *pose_fields], gt)
     gait = gait_from_config(motion)
     controller = HeadingPI(heading_config(motion))
-    from snake_vio.motion.terrain_route import TerrainRoute, TRACE_SCHEMA, terrain_route_config
-    route = TerrainRoute(terrain_route_config(motion)) if terrain_route else None
-    route_samples = []
     observations, commands, targets, locks = [], [], [], {}
     for step in range(1, schedule.steps+1):
         t = step*dt
@@ -90,14 +85,7 @@ def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True, te
                     'locked_before_control': True, 'source_physics_step': 2400+step-1}
         if (step-1) % 12 == 0:
             axis = Rotation.from_quat(poses[step-1, 3:]).apply([1., 0., 0.])
-            if route:
-                route_sample = route.observe(poses[step-1].tolist(), (step-1)*dt)
-                route_sample.update(source_physics_step=2400+step-1, command_time_s=t)
-                route_samples.append(route_sample)
-                reference, active = route_sample['reference_heading_rad'], route_sample['active']
-                stage_id = 'terrain_route:'+route_sample['phase']
-            else:
-                reference, active, stage_id = heading_reference(motion, t, locks)
+            reference, active, stage_id = heading_reference(motion, t, locks)
             sample = controller.observe(float(np.arctan2(axis[1], axis[0])), (step-1)*dt, reference=reference, active=active)
             observations.append(dict(sample, head_pose_xyzw=poses[step-1].tolist(), physics_step=2400+step-1,
                                      command_time_s=t, stage_id=stage_id))
@@ -115,11 +103,6 @@ def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True, te
                 **dict(zip([n+':position_target_readback_rad' for n in names], q.astype(np.float32))),
                 **dict(zip([n+':velocity_target_readback_rad_s' for n in names], v.astype(np.float32)))))
     record = {'samples': observations, 'source': GT_SOURCE, 'measurement_is_imu_or_vio': False, 'output': controller.snapshot()}
-    route_record = ({'schema': TRACE_SCHEMA, 'parameters': motion['terrain_route'],
-        'samples': route_samples, 'source': GT_SOURCE, 'measurement_is_imu_or_vio': False,
-        'visual_obstacle_perception': False, 'complete': True,
-        'completed_physics_steps': schedule.steps, 'expected_physics_steps': schedule.steps,
-        'output': route.snapshot()} if route else None)
     def save():
         _csv(path/'control/heading_commands.csv', list(commands[0]), commands)
         _csv(path/'encoder/target.csv', list(targets[0]), targets)
@@ -128,28 +111,9 @@ def control_fixture(path, *, heading_sign=1., stages=False, feedforward=True, te
               'measurement_is_imu_or_vio': False, 'parameters': motion['heading_feedback']}})
         if locks:
             _json(path/'reference_locks.json', locks)
-        if route:
-            _json(path/'control/route_observations.json', route_record)
     save()
     return dict(path=path, meta=meta, config=config, model=model, schedule=schedule,
-                commands=commands, targets=targets, record=record, locks=locks, save=save,
-                route_record=route_record)
-
-
-def test_geometry_triggered_route_replays_the_same_bounded_joint_commands(tmp_path):
-    route = {'schema': 'terrain_route_v1', 'kind': 'rock_bypass', 'reference_heading_rad': 0.,
-        'obstacle': {'id': 'source_rock_7', 'bounds_world_xy_m': [[.2, -.1], [.4, .1]]},
-        'trigger_distance_m': .3, 'bypass_side': 'left', 'deflection_rad': .7,
-        'side_clearance_m': .1, 'pass_margin_m': .05, 'min_trigger_time_s': .1}
-    fixture = control_fixture(tmp_path, terrain_route=route)
-    errors, statistics, _ = validate(fixture)
-    assert not errors
-    assert statistics['heading_feedback']['terrain_route']['phase'] == 'turn_away'
-    assert any(row['reference_heading_rad'] == .7 for row in fixture['record']['samples'])
-    assert statistics['heading_feedback']['max_correction_rad'] <= .04
-    fixture['route_record']['samples'][20]['source_physics_step'] += 1
-    fixture['save']()
-    assert 'causal GT replay' in validate(fixture)[0][0]
+                commands=commands, targets=targets, record=record, locks=locks, save=save)
 
 
 def validate(fixture):

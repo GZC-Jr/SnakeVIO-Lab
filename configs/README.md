@@ -1,6 +1,6 @@
 # 正式配置
 
-本目录保留14份序列配方及27份依赖，共41份 YAML；共享参数通过 `extends` 展开。
+正式序列位于 `sequences/`；共享参数通过 `extends` 展开。
 
 | 配方 | 用途 |
 | --- | --- |
@@ -18,8 +18,13 @@
 | `sequences/S02_newton_formal.yaml` | Newton synthetic滑台基准 |
 | `sequences/S03_newton_formal.yaml` | Newton synthetic受控关节行波基准 |
 | `sequences/S01_formal.yaml` | Isaac Sim 4.5静止基准 |
+| `sequences/MARSLAB_SUMMIT.yaml` | Jezero局部峰顶直行，60秒 |
+| `sequences/MARSLAB_CRATER.yaml` | Main Crater内坡入口，60秒 |
+| `sequences/MARSLAB_ROCK_BYPASS.yaml` | 原始石块左侧绕行，120秒 |
 
-阶段使用统一入口的 `--capture-stage smoke|formal|repeat`；旧S01–S03为10/60/10秒，新USD正式契约为14/60/60秒。时间步对照在 `--mode gait-check` 下使用 `--physics-hz 2400`。操作见 [scripts/README.md](../scripts/README.md)。
+MarsLab三个demo使用各自14秒smoke及声明时长的formal，无repeat；完整命令见入口说明。
+
+其他序列的阶段使用统一入口的 `--capture-stage smoke|formal|repeat`；旧S01–S03为10/60/10秒，新USD正式契约为14/60/60秒。时间步对照在 `--mode gait-check` 下使用 `--physics-hz 2400`。操作见 [scripts/README.md](../scripts/README.md)。
 
 S04/S05/S06使用显式v2模型/运动/场景profile，旧USDV2_GROUND的v1契约不变。v2冻结需要正式60秒及两次独立60秒重复、完整验证和新进程归档源码读取。正式配方可单向派生为`gait-check`原生诊断，诊断来源标记不能通过更改阶段升级为正式记录。S04的1.5倍、S05的60°和S06纹理数值判据为本轮新增目标；配置或测试通过不能代替实际采集验收。WP4官方S-VIO和ATE/RPE仍独立跟踪。
 

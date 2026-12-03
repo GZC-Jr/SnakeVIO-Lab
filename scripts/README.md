@@ -176,31 +176,38 @@ Main配方同样只用 `--capture-stage smoke|formal|repeat`；静止放置与12
 该候选的实际约束阻抗下限由固定安装的内核截至0.0001；原始geom及contact的d0读回仍应为0。采集保存初始、记录原点、结束时的实际CUDA材料/身份数组，以及原100Hz接触节拍的原始混合参数。平面和地形均须通过同一独立材料验证，绑定配置、适配证据、序列化派生USD和14个实际机器人碰撞体。此改变可能增加沉降和滑移，不代表土壤动力学；不承诺确定性，也不放宽逐点重复容差。
 
 本轮该候选已因Jezero中性关节4秒静止COM漂移8.449mm超过5mm而关闭。匹配平面14秒单条回归通过，不能替代地形静止门禁。保留三份固定候选配方用于复核，不据此启动新的正式链或冻结；数值收紧与外部接触来源的已结束筛选配方已逐字节归档至本轮交付maintenance，旧记录中的展开配方和源码不改。
+
 ## MarsLab 三路线原生演示
 
-用户取消跨次差异门禁后的新契约为 `usd_v2_terrain_native_routes_v1`。`MARSLAB_SUMMIT.yaml`、`MARSLAB_CRATER.yaml` 和 `MARSLAB_ROCK_BYPASS.yaml` 分别声明峰顶直行 60 秒、大坑内坡入口 60 秒、原始石块绕行 120 秒。每条均通过同一配方选择 `smoke`（14 秒）和 `formal`；新契约不接受 repeat 阶段，也不生成跨次差异记录。
+以下命令从当前源码重新采集并生成三个完整视频。先选择可用GPU，全部命令在 `workspace/code/` 的同一个Bash终端中执行。复用已有安装环境和 `assets/scenes/marslab_route_*/`，无需下载、转换或临时编排脚本。
 
 ```bash
-"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
-  --sequence configs/sequences/MARSLAB_SUMMIT.yaml --capture-stage smoke \
-  --previous-environment "$ENVIRONMENT_ROLLOUT" --timeout-s 14400 \
-  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/smoke.txt"
-IFS= read -r SMOKE_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/smoke.txt"
-"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
-  --sequence configs/sequences/MARSLAB_SUMMIT.yaml --capture-stage formal \
-  --previous-environment "$ENVIRONMENT_ROLLOUT" --previous-smoke "$SMOKE_ROLLOUT" \
-  --timeout-s 14400 --last-output-file "$SNAKE_NEWTON_TASK_ROOT/formal.txt"
-IFS= read -r FORMAL_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/formal.txt"
-"$SNAKE_NEWTON_PYTHON" -B scripts/export_dataset.py "$FORMAL_ROLLOUT" \
-  --dataset-id "$NEW_DATASET_ID" --task-root "$SNAKE_NEWTON_TASK_ROOT/export"
-"$SNAKE_NEWTON_PYTHON" -B scripts/render_rollout.py --rollout "$FORMAL_ROLLOUT" \
-  --stereo-source native --composite-only --egl-device 0
+export SNAKE_NEWTON_GPU=3
+export SNAKE_NEWTON_TASK_ROOT="$(cd .. && pwd)/scratch/marslab_demo_$(date -u +%Y%m%dT%H%M%SZ)_$$"
+source environments/isaac_sim/activate_newton.sh
+"$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py --mode environment \
+  --last-output-file "$SNAKE_NEWTON_TASK_ROOT/environment.txt"
+IFS= read -r DEMO_ENVIRONMENT < "$SNAKE_NEWTON_TASK_ROOT/environment.txt"
+
+for DEMO_SEQUENCE in MARSLAB_SUMMIT MARSLAB_CRATER MARSLAB_ROCK_BYPASS; do
+  "$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+    --sequence "configs/sequences/$DEMO_SEQUENCE.yaml" --capture-stage smoke \
+    --previous-environment "$DEMO_ENVIRONMENT" --timeout-s 14400 \
+    --last-output-file "$SNAKE_NEWTON_TASK_ROOT/$DEMO_SEQUENCE-smoke.txt"
+  IFS= read -r DEMO_SMOKE < "$SNAKE_NEWTON_TASK_ROOT/$DEMO_SEQUENCE-smoke.txt"
+  "$SNAKE_NEWTON_PYTHON" -B scripts/run_capture.py \
+    --sequence "configs/sequences/$DEMO_SEQUENCE.yaml" --capture-stage formal \
+    --previous-environment "$DEMO_ENVIRONMENT" --previous-smoke "$DEMO_SMOKE" \
+    --timeout-s 14400 --last-output-file "$SNAKE_NEWTON_TASK_ROOT/$DEMO_SEQUENCE-formal.txt"
+  IFS= read -r DEMO_ROLLOUT < "$SNAKE_NEWTON_TASK_ROOT/$DEMO_SEQUENCE-formal.txt"
+  "$SNAKE_NEWTON_PYTHON" -B scripts/render_rollout.py --rollout "$DEMO_ROLLOUT" \
+    --task-root "$SNAKE_NEWTON_TASK_ROOT/replay-$DEMO_SEQUENCE" \
+    --stereo-source native --composite-only --egl-device "$SNAKE_NEWTON_GPU"
+done
 ```
 
-入坑和绕石替换对应 sequence，保留实际 GPU 选择和足够监督时限。运行前按本文件既有方法激活保留环境。formal 必须引用同源码、同资产、同展开控制与传感器契约的已通过 smoke；诊断或不完整记录不能升级。导出不传 `--repeat-rollout`，仍必须完整校验和归档源码新进程独立读取。
+每条先执行14秒smoke，正式时长依次60/60/120秒。三个入口各自打印输出路径：采集写新的 `outputs/rollouts/`，视频写新的 `outputs/reports/`。运行期间保持源码、配置和资源固定。图像和物理结果可能有容差内差异，不保证逐字节重复。
 
-直行参考和绕石触发使用实际头部姿态 GT；绕石额外读取预声明源石块的已知位置，非图像感知或 VIO。全部推进仍由内部关节完成。新契约验证单次原生传感器与实际路线，历史运动性能作描述，旧冻结数据及旧契约的门禁保持原路径。实际完成情况以对应交付报告为准。
+峰顶、入坑使用0.25 rad/0.5 Hz Pitch；绕石使用0.30 rad/0.75 Hz。路线控制使用头部GT和已知石块几何；640×480、50 mm标定为synthetic，重力为[0,0,-9.81]。场景是原尺度的静态硬表面。
 
-峰顶与入坑沿用 0.25 rad / 0.5 Hz；绕石使用已有 S04 的 0.30 rad / 0.75 Hz 行波参数，并单独重新取得同配方原生短测。实际驱动、摩擦、重力、求解器和传感器不变。该变化提高实际关节运动频率，视频仍按原生 30 fps 播放。
-
-第三人称侧视相机按路线参考航向布置；左侧绕石使用对应侧视角，视锥覆盖同次记录的全部机器人刚体边界。相机变化只影响上排GT回放，原生RGB不变。交付的三个完整视频均通过回放核验，但绕石源数据因85帧对比度低于8未通过完整数据验收，不能导出冻结；峰顶与入坑已完成冻结和独立读取。原失败结果随视频保存。
+数据冻结可在完整数据验收通过后使用 `export_dataset.py`，本契约不传重复记录。已有绕石记录因85帧对比度不足未冻结；其完整视频与原始像素保留。采集及读取所需的内置校验属于正式入口依赖，一次性检查和专项测试脚本已清理。

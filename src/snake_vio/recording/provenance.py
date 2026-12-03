@@ -70,7 +70,7 @@ def snapshot(output, config=None):
     (target / "git_status.txt").write_bytes(git("status", "--porcelain=v1"))
     (target / "tracked_changes.patch").write_bytes(git("diff", "HEAD", "--binary"))
     manifest = {}
-    for directory in ("src", "scripts", "configs", "environments", "tests"):
+    for directory in ("src", "scripts", "configs", "environments"):
         for path in (CODE / directory).rglob("*"):
             if path.is_file() and path.suffix in (".py", ".yaml", ".json", ".txt", ".sh", ".toml", ".kit", ".md"):
                 relative = path.relative_to(CODE)

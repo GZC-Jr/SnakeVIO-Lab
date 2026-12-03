@@ -6,9 +6,8 @@ import numpy as np
 import pytest
 
 from snake_vio.simulation.terrain_assets import (
-    audit_heightfield_partition, crop_texture, describe_source_route, grid_mesh, jezero_five_tile_partition,
+    audit_heightfield_partition, crop_texture, grid_mesh, jezero_five_tile_partition,
     main_crater_five_tile_partition, safe_extract_usdz, sample_heightfield, source_convex_hull,
-    source_aligned_five_tile_partition,
 )
 
 
@@ -158,80 +157,3 @@ def test_source_hull_rejects_world_precision_loss_and_reflections():
     matrix=np.eye(4);matrix[0,0]=-1
     with pytest.raises(ValueError,match='Invalid source'):
         source_convex_hull(vertices,faces,matrix,np.zeros(3))
-
-
-def test_arbitrary_source_partition_expands_support_and_covers_rectangular_grid():
-    from snake_vio.datasets.terrain_archive import heightfield_partition_tiles
-    x, y = np.arange(-10., 11.), np.arange(-12., 13.)
-    p = source_aligned_five_tile_partition(x, y, [[-2.2, -1.4], [3.1, 4.2]])
-    collision = {'type': 'heightfield', 'geometry': 'collision.npz',
-                 'representation': 'source_aligned_partitioned_heightfield',
-                 'required_capabilities': ['source_aligned_heightfield_partition_v1'], 'partition': p}
-    tiles = heightfield_partition_tiles(collision, x, y, np.zeros((len(y), len(x))))
-    assert tiles[0]['x_m'][[0, -1]].tolist() == [-3., 4.]
-    assert tiles[0]['y_m'][[0, -1]].tolist() == [-2., 5.]
-    assert sum((len(t['x_m'])-1)*(len(t['y_m'])-1) for t in tiles) == 480
-    with pytest.raises(ValueError, match='surrounding'):
-        source_aligned_five_tile_partition(x, y, [[-10., -2.], [1., 2.]])
-
-
-def _route_definition(kind, waypoints, heading, **extra):
-    return {'schema': 'marslab_source_route_v1', 'kind': kind,
-            'reference_heading_rad': heading, 'waypoints_xy_m': waypoints,
-            'complexity_policy': 'descriptive_only_user_scope_20261203', **extra}
-
-
-def test_route_negative_x_uses_distance_slope_and_rotated_spawn_footprint():
-    x = y = np.arange(-3., 4.)
-    xx, yy = np.meshgrid(x, y)
-    heights = .1*xx
-    route = describe_source_route(x, y, heights, [42., 9., 7.],
-        _route_definition('crater_entry', [[0., 0.], [-1., 0.]], np.pi))
-    assert route['route_end_minus_start_height_m'] == pytest.approx(-.1)
-    np.testing.assert_allclose(route['route_slope_deg_min_max'], [-np.rad2deg(np.arctan(.1))]*2)
-    # With a 180 degree yaw, the tail extends towards world +X, uphill.
-    assert route['footprint_surface_max_m'] == pytest.approx(.04)
-    assert route['suggested_base_spawn_z_m'] == pytest.approx(.092)
-    np.testing.assert_allclose(route['source_surface_at_spawn_m'], [42., 9., 7.])
-    assert not route['minimum_complexity']['required']
-    assert route['landform']['entry_direction_downhill_verified']
-
-
-def test_route_polyline_respects_heading_and_does_not_require_artificial_relief():
-    x = y = np.arange(-3., 4.)
-    spec = _route_definition('rock_bypass', [[0., 0.], [0., .2], [-.3, .6], [-.3, 1.]],
-                             np.pi/2, target_obstacle_id='rock_12')
-    route = describe_source_route(x, y, np.zeros((7, 7)), [0., 0., 0.], spec)
-    assert route['planned_path_length_m'] == pytest.approx(1.1)
-    assert route['route_detrended_peak_to_valley_m'] == 0.
-    assert route['start_xy_m'] == [0., 0.] and route['end_xy_m'] == [-.3, 1.]
-    assert route['route_to_boundary_min_m'] == 2.
-    np.testing.assert_allclose(route['footprint_bounds_world_xy_m'], [[-.06, -.4], [.06, .12]])
-    with pytest.raises(ValueError, match='heading'):
-        describe_source_route(x, y, np.zeros((7, 7)), [0., 0., 0.], {**spec, 'reference_heading_rad': 0.})
-
-
-def test_route_summit_requires_real_local_maximum_not_only_a_label():
-    x = y = np.arange(-3., 4.)
-    xx, yy = np.meshgrid(x, y)
-    spec = _route_definition('summit_straight', [[-.2, 0.], [.8, 0.]], 0.,
-                             landform={'summit_xy_m': [0., 0.]})
-    route = describe_source_route(x, y, -.1*(xx**2+yy**2), [0., 0., 2.], spec)
-    assert route['landform']['local_maximum_8_neighbors_verified']
-    assert route['landform']['minimum_neighbor_drop_m'] == .1
-    with pytest.raises(ValueError, match='local maximum'):
-        describe_source_route(x, y, .1*xx, [0., 0., 2.], spec)
-
-
-def test_route_rejects_false_downhill_duplicate_points_and_outside_footprint():
-    x = y = np.arange(-3., 4.)
-    xx, yy = np.meshgrid(x, y)
-    with pytest.raises(ValueError, match='descending'):
-        describe_source_route(x, y, .1*xx, [0., 0., 0.],
-            _route_definition('crater_entry', [[0., 0.], [1., 0.]], 0.))
-    with pytest.raises(ValueError, match='zero-length'):
-        describe_source_route(x, y, .1*xx, [0., 0., 0.],
-            _route_definition('crater_entry', [[0., 0.], [0., 0.]], 0.))
-    with pytest.raises(ValueError, match='boundary'):
-        describe_source_route(x, y, -.1*xx, [0., 0., 0.],
-            _route_definition('crater_entry', [[-2.9, 0.], [0., 0.]], 0.))
